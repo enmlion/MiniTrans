@@ -1,0 +1,421 @@
+use serde::{Deserialize, Serialize};
+use std::{collections::HashMap, fs, path::PathBuf, sync::Mutex};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ApiMode {
+    #[default]
+    OpenaiChat,
+    OpenaiResponses,
+    Claude,
+    Gemini,
+    Youdao,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct AppConfig {
+    pub api_url: String,
+    pub api_mode: ApiMode,
+    pub api_host: String,
+    pub api_path: String,
+    pub api_key: String,
+    pub youdao_app_key: String,
+    pub youdao_secret: String,
+    pub model: String,
+    pub target_language: String,
+    pub enabled: bool,
+    pub launch_at_login: bool,
+    pub api_profiles: HashMap<String, ApiProfile>,
+    #[serde(default = "default_system_prompt")]
+    pub system_prompt: String,
+    #[serde(default = "default_motion_level")]
+    pub motion_level: String,
+    #[serde(default = "default_loading_style")]
+    pub loading_style: String,
+    #[serde(default = "default_text_reveal_style")]
+    pub text_reveal_style: String,
+    #[serde(default = "default_font_family")]
+    pub font_family: String,
+    #[serde(default = "default_font_size")]
+    pub font_size: u16,
+    #[serde(default = "default_dictionary_ai_mode")]
+    pub dictionary_ai_mode: String,
+    #[serde(default = "default_dictionary_difficulty")]
+    pub dictionary_difficulty: String,
+    #[serde(default)]
+    pub reasoning_enabled: bool,
+}
+
+pub fn default_dictionary_ai_mode() -> String {
+    "auto".into()
+}
+
+pub fn default_dictionary_difficulty() -> String {
+    "high".into()
+}
+
+pub fn default_motion_level() -> String {
+    "medium".into()
+}
+
+pub fn default_loading_style() -> String {
+    "decode".into()
+}
+
+pub fn default_text_reveal_style() -> String {
+    "blur".into()
+}
+
+pub fn default_font_family() -> String {
+    "harmony".into()
+}
+
+pub fn default_font_size() -> u16 {
+    16
+}
+
+pub fn default_system_prompt() -> String {
+    "你是一名专业翻译与词典助手。请自动识别输入内容的语言和类型，按以下规则用 {target_lang} 输出：\n\n【如果输入是单个单词（或极简短语）】\n请按以下结构给出精简词典解析（不要有多余寒暄）：\n先用一句话概括最常见的意思和词性，然后换行列出：\n- **词性**：...\n- **音标**：英 /.../，美 /.../（仅英文单词提供）\n- **常见搭配**：\n  - 搭配1（中文释义）\n  - 搭配2（中文释义）\n  - 搭配3（中文释义）\n- **例句**：英文例句。（中文翻译）\n\n【如果输入是句子或段落】\n请将其准确翻译为自然地道、符合母语者表达习惯的 {target_lang}。不要生硬、不要带有机翻感，保留原文格式、换行及专业术语，仅输出译文，其余任何解释或多余内容一概不输出。".into()
+}
+
+fn legacy_default_system_prompt() -> &'static str {
+    "你是一名专业翻译。请自动识别输入内容的语言，并将其准确翻译为自然地道、符合母语者表达习惯的 {target_lang}。\n规则：\n1. 译文不要生硬、不要带有机翻感。\n2. 保留原文格式、换行以及专业术语。\n3. 仅输出译文，其余任何解释、问候或多余内容一概不输出。"
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ApiProfile {
+    pub api_host: String,
+    pub api_path: String,
+    pub api_key: String,
+    pub youdao_app_key: String,
+    pub youdao_secret: String,
+    pub model: String,
+    pub models: Vec<String>,
+}
+
+impl Default for AppConfig {
+    fn default() -> Self {
+        Self {
+            api_url: "https://api.openai.com/v1/chat/completions".into(),
+            api_mode: ApiMode::default(),
+            api_host: String::new(),
+            api_path: String::new(),
+            api_key: String::new(),
+            youdao_app_key: String::new(),
+            youdao_secret: String::new(),
+            model: "gpt-4o-mini".into(),
+            target_language: "中文（简体）".into(),
+            enabled: true,
+            launch_at_login: false,
+            api_profiles: HashMap::new(),
+            system_prompt: default_system_prompt(),
+            motion_level: default_motion_level(),
+            loading_style: default_loading_style(),
+            text_reveal_style: default_text_reveal_style(),
+            font_family: default_font_family(),
+            font_size: default_font_size(),
+            dictionary_ai_mode: default_dictionary_ai_mode(),
+            dictionary_difficulty: default_dictionary_difficulty(),
+            reasoning_enabled: false,
+        }
+    }
+}
+
+impl AppConfig {
+    pub fn endpoint(&self) -> Result<reqwest::Url, String> {
+        if self.api_mode == ApiMode::Youdao {
+            return reqwest::Url::parse("https://openapi.youdao.com/api")
+                .map_err(|_| "有道 API 地址无效。".into());
+        }
+        let path = self.api_path.trim();
+        let raw = if self.api_host.trim().is_empty() {
+            self.api_url.clone()
+        } else {
+            let host = reqwest::Url::parse(self.api_host.trim())
+                .map_err(|_| "API 主机不是有效的网址。")?;
+            if host.query().is_some()
+                || host.fragment().is_some()
+                || !path.starts_with('/')
+                || path.starts_with("//")
+                || path.contains('\\')
+            {
+                return Err("API 主机不能包含查询参数或片段，API 路径须以单个 / 开头。".into());
+            }
+            format!("{}{}", self.api_host.trim().trim_end_matches('/'), path)
+        };
+        let raw = if self.api_mode == ApiMode::Gemini && raw.contains("{model}") {
+            let model = self
+                .model
+                .trim()
+                .strip_prefix("models/")
+                .unwrap_or(self.model.trim());
+            if model.is_empty()
+                || model == "."
+                || model == ".."
+                || !model
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+            {
+                return Err("Gemini 模型名称无效。".into());
+            }
+            raw.replace("{model}", model)
+        } else {
+            raw
+        };
+        let url = reqwest::Url::parse(&raw).map_err(|_| "完整 API 地址无效。")?;
+        let loopback = matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
+        if url.host().is_none()
+            || !(url.scheme() == "https" || (url.scheme() == "http" && loopback))
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || url.fragment().is_some()
+        {
+            return Err(
+                "请使用不含用户名、密码或片段的 HTTPS 地址；本机回环地址允许 HTTP。".into(),
+            );
+        }
+        if url.query_pairs().any(|(name, _)| {
+            ["key", "api_key", "apikey", "api-key", "access_token"]
+                .iter()
+                .any(|key| name.eq_ignore_ascii_case(key))
+        }) {
+            return Err("请将密钥填在 API 密钥栏，不要放在接口地址里。".into());
+        }
+        Ok(url)
+    }
+}
+
+pub struct ConfigState(Mutex<AppConfig>);
+
+impl ConfigState {
+    pub fn new(config: AppConfig) -> Self {
+        Self(Mutex::new(config))
+    }
+
+    pub fn get(&self) -> AppConfig {
+        self.0.lock().expect("config mutex poisoned").clone()
+    }
+
+    pub fn set_motion_level(&self, level: String) -> Result<(), String> {
+        if !matches!(level.as_str(), "off" | "low" | "medium" | "high") {
+            return Err("动效强度值无效。".into());
+        }
+        self.0
+            .lock()
+            .map_err(|_| "设置状态不可用。".to_string())?
+            .motion_level = level;
+        Ok(())
+    }
+
+    pub fn set_loading_style(&self, style: String) -> Result<(), String> {
+        if !matches!(style.as_str(), "decode" | "glide" | "shimmer" | "dots") {
+            return Err("加载动画样式无效。".into());
+        }
+        self.0
+            .lock()
+            .map_err(|_| "设置状态不可用。".to_string())?
+            .loading_style = style;
+        Ok(())
+    }
+
+    pub fn set_text_reveal_style(&self, style: String) -> Result<(), String> {
+        if !matches!(
+            style.as_str(),
+            "blur" | "scramble" | "wipe" | "slide" | "pop"
+        ) {
+            return Err("译文动效样式无效。".into());
+        }
+        self.0
+            .lock()
+            .map_err(|_| "设置状态不可用。".to_string())?
+            .text_reveal_style = style;
+        Ok(())
+    }
+
+    pub fn set_reading_typography(&self, family: String, size: u16) -> Result<(), String> {
+        if !matches!(
+            family.as_str(),
+            "harmony" | "system" | "yahei" | "pingfang" | "serif" | "mono"
+        ) {
+            return Err("字体选项无效。".into());
+        }
+        if !matches!(size, 14 | 15 | 16 | 18 | 20) {
+            return Err("字号选项无效。".into());
+        }
+        let mut config = self.0.lock().map_err(|_| "设置状态不可用。".to_string())?;
+        config.font_family = family;
+        config.font_size = size;
+        Ok(())
+    }
+
+    pub fn save(&self, mut config: AppConfig) -> std::io::Result<()> {
+        let invalid = |message| std::io::Error::new(std::io::ErrorKind::InvalidInput, message);
+        if config.model.trim().is_empty() {
+            return Err(invalid("请填写模型名称。".to_string()));
+        }
+        if !matches!(
+            config.motion_level.as_str(),
+            "off" | "low" | "medium" | "high"
+        ) {
+            return Err(invalid("动效强度值无效。".to_string()));
+        }
+        if !matches!(
+            config.loading_style.as_str(),
+            "decode" | "glide" | "shimmer" | "dots"
+        ) {
+            return Err(invalid("加载动画样式无效。".to_string()));
+        }
+        if !matches!(
+            config.text_reveal_style.as_str(),
+            "blur" | "scramble" | "wipe" | "slide" | "pop"
+        ) {
+            return Err(invalid("译文动效样式无效。".to_string()));
+        }
+        if !matches!(
+            config.font_family.as_str(),
+            "harmony" | "system" | "yahei" | "pingfang" | "serif" | "mono"
+        ) {
+            return Err(invalid("字体选项无效。".to_string()));
+        }
+        if !matches!(config.font_size, 14 | 15 | 16 | 18 | 20) {
+            return Err(invalid("字号选项无效。".to_string()));
+        }
+        if !matches!(config.dictionary_ai_mode.as_str(), "auto" | "manual") {
+            return Err(invalid("词典 AI 讲解模式无效。".to_string()));
+        }
+        if !matches!(
+            config.dictionary_difficulty.as_str(),
+            "normal" | "elementary" | "primary" | "middle" | "high" | "university"
+        ) {
+            return Err(invalid("词典讲解模式无效。".to_string()));
+        }
+        if config.api_host.trim().is_empty() {
+            return Err(invalid("请填写 API 主机。".to_string()));
+        }
+        config.api_url = config.endpoint().map_err(invalid)?.to_string();
+        let current_mode = serde_json::to_value(config.api_mode)
+            .ok()
+            .and_then(|value| value.as_str().map(str::to_string))
+            .unwrap_or_else(|| "openai-chat".to_string());
+        let models = config
+            .api_profiles
+            .get(&current_mode)
+            .map(|profile| profile.models.clone())
+            .unwrap_or_default();
+        config.api_profiles.insert(
+            current_mode,
+            ApiProfile {
+                api_host: config.api_host.clone(),
+                api_path: config.api_path.clone(),
+                api_key: config.api_key.clone(),
+                youdao_app_key: config.youdao_app_key.clone(),
+                youdao_secret: config.youdao_secret.clone(),
+                model: config.model.clone(),
+                models,
+            },
+        );
+        save(&config)?;
+        *self.0.lock().expect("config mutex poisoned") = config;
+        Ok(())
+    }
+}
+
+fn path() -> Option<PathBuf> {
+    let base = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("APPDATA").map(PathBuf::from))
+        .or_else(|| std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from))
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))?;
+    Some(base.join("MiniTrans").join("config.json"))
+}
+
+pub fn load() -> AppConfig {
+    let mut config: AppConfig = path()
+        .and_then(|path| fs::read(path).ok())
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default();
+    if config.system_prompt == legacy_default_system_prompt() {
+        config.system_prompt = default_system_prompt();
+    }
+    config
+}
+
+pub fn save(config: &AppConfig) -> std::io::Result<()> {
+    let Some(path) = path() else {
+        return Ok(());
+    };
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let bytes = serde_json::to_vec_pretty(config).map_err(std::io::Error::other)?;
+    let temp_path = path.with_extension(format!("json.tmp-{}", std::process::id()));
+    fs::write(&temp_path, bytes)?;
+    match fs::rename(&temp_path, &path) {
+        Ok(()) => Ok(()),
+        Err(error) => {
+            let _ = fs::remove_file(&temp_path);
+            Err(std::io::Error::other(format!(
+                "配置文件替换失败，原配置已保留：{error}"
+            )))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn legacy_address_is_preserved() {
+        let config: AppConfig =
+            serde_json::from_str(r#"{"apiUrl":"https://example.test/gateway/chat/completions"}"#)
+                .unwrap();
+        assert_eq!(config.api_mode, ApiMode::OpenaiChat);
+        assert_eq!(config.dictionary_ai_mode, "auto");
+        assert!(!config.reasoning_enabled);
+        assert_eq!(
+            config.endpoint().unwrap().as_str(),
+            "https://example.test/gateway/chat/completions"
+        );
+    }
+
+    #[test]
+    fn joins_gemini_model_path_and_rejects_credentials_in_query() {
+        let mut config = AppConfig {
+            api_mode: ApiMode::Gemini,
+            api_host: "https://example.test/v1beta/".into(),
+            api_path: "/models/{model}:streamGenerateContent?alt=sse".into(),
+            model: "models/gemini-2.5-flash".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            config.endpoint().unwrap().as_str(),
+            "https://example.test/v1beta/models/gemini-2.5-flash:streamGenerateContent?alt=sse"
+        );
+        config.api_path.push_str("&key=not-a-real-key");
+        assert!(config.endpoint().is_err());
+    }
+
+    #[test]
+    fn migrates_only_the_previous_builtin_prompt() {
+        let mut config = AppConfig {
+            system_prompt: legacy_default_system_prompt().into(),
+            ..Default::default()
+        };
+        if config.system_prompt == legacy_default_system_prompt() {
+            config.system_prompt = default_system_prompt();
+        }
+        assert!(config.system_prompt.contains("专业翻译与词典助手"));
+        let custom = "保留我的自定义提示词";
+        let mut config = AppConfig {
+            system_prompt: custom.into(),
+            ..Default::default()
+        };
+        if config.system_prompt == legacy_default_system_prompt() {
+            config.system_prompt = default_system_prompt();
+        }
+        assert_eq!(config.system_prompt, custom);
+    }
+}

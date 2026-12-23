@@ -1,0 +1,1485 @@
+mod config;
+mod dictionary;
+mod selection;
+mod translator;
+mod tray;
+
+static TRANSLATION_PINNED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+static SETTINGS_CENTERED_ONCE: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+static TRANSLATOR_CENTERED_ONCE: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+use config::AppConfig;
+use futures_util::StreamExt;
+use sha2::{Digest, Sha256};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use tauri::{Emitter, Manager, State};
+
+#[derive(Default)]
+struct TranslationState(Mutex<Option<(u32, Arc<AtomicBool>)>>);
+
+#[derive(Default)]
+struct DictionaryAiState(TranslationState);
+
+#[derive(Default)]
+struct DictionaryTextTranslationState(TranslationState);
+
+#[derive(Default)]
+struct DictionaryDownloadState(Mutex<Option<(u32, Arc<AtomicBool>)>>);
+
+impl DictionaryDownloadState {
+    fn begin(&self, request_id: u32) -> Arc<AtomicBool> {
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let mut active = self.0.lock().expect("dictionary download mutex poisoned");
+        if let Some((_, previous)) = active.replace((request_id, cancelled.clone())) {
+            previous.store(true, Ordering::Release);
+        }
+        cancelled
+    }
+
+    fn cancel(&self, request_id: u32) {
+        if let Some((active_id, cancelled)) = self
+            .0
+            .lock()
+            .expect("dictionary download mutex poisoned")
+            .as_ref()
+        {
+            if *active_id == request_id {
+                cancelled.store(true, Ordering::Release);
+            }
+        }
+    }
+
+    fn finish(&self, request_id: u32) {
+        let mut active = self.0.lock().expect("dictionary download mutex poisoned");
+        if active
+            .as_ref()
+            .is_some_and(|(active_id, _)| *active_id == request_id)
+        {
+            *active = None;
+        }
+    }
+}
+
+#[derive(Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DictionaryDownloadProgress {
+    request_id: u32,
+    stage: String,
+    downloaded_bytes: u64,
+    total_bytes: Option<u64>,
+    percent: u8,
+    message: String,
+}
+
+struct DictionaryDownloadFiles {
+    archive: std::path::PathBuf,
+    database: std::path::PathBuf,
+}
+
+impl Drop for DictionaryDownloadFiles {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.archive);
+        let _ = std::fs::remove_file(&self.database);
+    }
+}
+
+impl TranslationState {
+    fn begin(&self, request_id: u32) -> Arc<AtomicBool> {
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let mut active = self.0.lock().expect("translation state mutex poisoned");
+        if let Some((_, previous)) = active.replace((request_id, cancelled.clone())) {
+            previous.store(true, Ordering::Release);
+        }
+        cancelled
+    }
+
+    fn cancel(&self, request_id: u32) {
+        if let Some((active_id, cancelled)) = self
+            .0
+            .lock()
+            .expect("translation state mutex poisoned")
+            .as_ref()
+        {
+            if *active_id == request_id {
+                cancelled.store(true, Ordering::Release);
+            }
+        }
+    }
+
+    fn cancel_active(&self) {
+        if let Some((_, cancelled)) = self
+            .0
+            .lock()
+            .expect("translation state mutex poisoned")
+            .as_ref()
+        {
+            cancelled.store(true, Ordering::Release);
+        }
+    }
+
+    fn finish(&self, request_id: u32) {
+        let mut active = self.0.lock().expect("translation state mutex poisoned");
+        if active
+            .as_ref()
+            .is_some_and(|(active_id, _)| *active_id == request_id)
+        {
+            *active = None;
+        }
+    }
+}
+
+async fn wait_for_cancellation(cancelled: Arc<AtomicBool>) {
+    while !cancelled.load(Ordering::Acquire) {
+        tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+    }
+}
+
+#[tauri::command]
+fn get_config(state: State<'_, config::ConfigState>) -> AppConfig {
+    state.get()
+}
+
+#[tauri::command]
+fn save_config(config: AppConfig, state: State<'_, config::ConfigState>) -> Result<(), String> {
+    state.save(config).map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn set_motion_level(
+    level: String,
+    app: tauri::AppHandle,
+    state: State<'_, config::ConfigState>,
+) -> Result<(), String> {
+    state.set_motion_level(level.clone())?;
+    app.emit("minitrans://motion-level", level)
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn set_text_reveal_style(
+    style: String,
+    app: tauri::AppHandle,
+    state: State<'_, config::ConfigState>,
+) -> Result<(), String> {
+    state.set_text_reveal_style(style.clone())?;
+    app.emit("minitrans://text-reveal-style", style)
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn set_reading_typography(
+    family: String,
+    size: u16,
+    app: tauri::AppHandle,
+    state: State<'_, config::ConfigState>,
+) -> Result<(), String> {
+    state.set_reading_typography(family.clone(), size)?;
+    app.emit(
+        "minitrans://reading-typography",
+        serde_json::json!({ "family": family, "size": size }),
+    )
+    .map_err(|error| error.to_string())
+}
+
+const DICTIONARY_LOOKUP_SCHEMA: &str = r#"你是一名英语词典老师。请围绕用户给出的英文单词或常见短语，严格只输出合法 JSON，不要包含 ```json 包裹或额外解释。字段如下：
+{
+  "word": "原词",
+  "shortDef": "完整的最常用词性 + 2 到 4 个核心中文义项，不用省略号截断",
+  "uk_phonetic": "/.../",
+  "us_phonetic": "/.../",
+  "tags": ["与当前学习模式相关的标签"],
+  "word_forms": "复数 xxx；第三人称单数 xxx；过去式 xxx；过去分词 xxx（无则留空字符串）",
+  "summary": "当前模式下的简明核心说明，不重复 shortDef",
+  "summary_highlight": "当前模式最值得注意的一句用法、表达或辨析，不使用其它模式专属术语",
+  "context_tips": ["简短语境提示"],
+  "collocations": [{"phrase": "常用搭配", "note": "简短中文释义或使用提醒"}],
+  "phrases": [{"en": "短语", "zh": "中文释义"}],
+  "synonyms": [{"word": "同近义词", "pos": "词性", "meaning": "中文释义与细微辨析"}],
+  "etymology": "简洁易记的词源或记忆提示（控制在 80 字内）"
+}
+所有 `collocations`、`phrases`、例句和英文用法都必须同时包含中文翻译。不要只输出纯英文，不要用分号把多条短语或例句拼成一行。不要自动添加与当前模式无关的考试标签、标题或板块。"#;
+
+fn dictionary_lookup_mode_guidance(mode: &str) -> &'static str {
+    match mode {
+        "normal" => "当前为普通模式。使用日常、实用、自然的释义和例句，不出现考试、高考、完形或应试术语。",
+        "elementary" | "primary" => "当前为小学模式。使用儿童易懂的短句和浅显词汇，突出简单读音、拼写记忆和日常短语，不出现高中或大学术语。",
+        "middle" => "当前为初中模式。面向基础阅读，突出常见义、基础词形、高频搭配和简短易错提醒，不使用高考专属标题。",
+        "university" => "当前为大学模式。面向四六级、考研和学术阅读，突出多义辨析、高阶搭配、近义词和学术语境，不使用中小学应试模板。",
+        _ => "当前为高中模式。面向高中阅读和完形，允许使用熟词生义、高考考点、固定搭配和语境判断等高中专属内容。",
+    }
+}
+
+fn dictionary_difficulty_guidance(mode: &str) -> &'static str {
+    match mode {
+        "normal" => "普通模式：简洁直白地覆盖核心意思与实用搭配，适合快速查词。",
+        "elementary" | "primary" => {
+            "小学模式：使用最通俗的短句和日常画面，避免语法术语，搭配简单短语。"
+        }
+        "middle" => "初中模式：侧重基础词性、核心画面和常见固定搭配，表达清楚易懂。",
+        "university" => "大学模式：侧重抽象引申逻辑、学术或正式语境译法及细微语义辨析。",
+        _ => "高中模式：突出一词多义的联系、近义词辨析、熟词生义和高频短语的语气差异。",
+    }
+}
+
+fn dictionary_explanation_prompt(mode: &str) -> String {
+    let depth = dictionary_difficulty_guidance(mode);
+    let contrast_guidance = match mode {
+        "elementary" | "primary" => {
+            "用简单生活画面说明几种意思之间的联系，不讲语法术语，只用短句和孩子熟悉的词。"
+        }
+        "middle" => "说明核心画面怎样延伸，并解释常见词性或搭配变化怎样影响中文意思。",
+        "high" => "解释一词多义的联系、近义词差别，以及词性或宾语变化怎样影响译法和语气。",
+        "university" => {
+            "分析抽象引申逻辑、近义词细微差别，以及词性或宾语变化带来的语义和语体差异。"
+        }
+        _ => "简洁说明核心画面如何延伸、常见近义词有什么不同，以及常见搭配如何影响译法。",
+    };
+    format!(
+        "你是一名英语词典老师。{depth}\n只输出一份完整、连贯的 Markdown 讲解，不要输出 JSON、内部标记或旧式词形变化/发音提示/机械栏目。严格分为三部分，三部分都以各自贴合单词特点的动态 Markdown 三级标题（`### ...`）开头，并使用相同的标题与正文节奏。\n\n第一部分标题要简洁地概括这个词最核心的感觉。正文用 1 至 2 句自然、像真人老师讲课的中文，直接讲它底层的画面或本质，以及这个感觉如何串联常见用法和语境判断。词头卡片已展示按词性整理的简明释义，因此这里严禁重复词性缩写与释义清单，也不要用分号罗列词典条目。用 `==...==` 包住真正的核心含义短语，标记内只放含义本身，不要把“核心含义”等标签文字放进去。\n\n第二部分用一个动态标题说明这个词的本质、用法或近义辨析。{contrast_guidance}可补充 2 至 3 条简短对比或例句，每条英文都必须带自然中文翻译。\n\n第三部分用另一个动态标题说明常见固定搭配及其引申义。挑选 3 至 4 个高频、容易理解偏的搭配，说明其在真实语境中的意思和用法；可用逐条短列表，英文后必须紧跟中文翻译。\n\n标题要干脆利落，正文使用自然中文段落，避免开头出现词性串列或带分号的长句。不要增加考纲标签，不要输出词形表或独立发音栏目。所有英文短语和例句都附中文。"
+    )
+}
+
+fn dictionary_translation_target_language(direction: &str, source_text: &str) -> &'static str {
+    match direction {
+        "汉译英" => "英语",
+        "英译汉" => "中文（简体）",
+        _ if source_text.chars().any(|character| {
+            matches!(character as u32, 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF)
+        }) => "英语",
+        _ => "中文（简体）",
+    }
+}
+
+fn selection_sentence_prompt(target_language: &str) -> String {
+    format!(
+        "你是专业翻译。请把用户提供的完整句子或段落准确翻译成{target_language}，保留原意、语气和标点。只输出完整译文，不要做词典释义、词性分析、例句、词汇解释或源语言改写。"
+    )
+}
+
+fn dictionary_translation_style_guidance(style: &str) -> &'static str {
+    match style {
+        "casual" => "译文使用自然口语语气，简洁流畅。",
+        "formal" => "译文使用专业、严谨的语气，准确保留术语。",
+        "friendly" => "译文使用亲切友好的语气，表达温和自然。",
+        _ => "译文使用通用语气，准确自然地传达原意。",
+    }
+}
+
+#[cfg(test)]
+mod dictionary_explanation_tests {
+    use super::{
+        dictionary_cache_key, dictionary_explanation_prompt, dictionary_translation_style_guidance,
+        dictionary_translation_target_language, selection_sentence_prompt,
+    };
+    use crate::config::AppConfig;
+
+    #[test]
+    fn complete_explanation_cache_key_is_normalized_and_isolated_by_mode() {
+        let config = AppConfig::default();
+        let first = dictionary_cache_key(&config, " Run ", "中文（简体）", "high");
+        assert_eq!(
+            first,
+            dictionary_cache_key(&config, "run", "中文（简体）", "high")
+        );
+        assert_ne!(
+            first,
+            dictionary_cache_key(&config, "run", "中文（简体）", "elementary")
+        );
+        assert_ne!(first, dictionary_cache_key(&config, "run", "英语", "high"));
+    }
+
+    #[test]
+    fn all_difficulty_prompts_use_the_same_three_part_framework_without_layer_markers() {
+        for mode in ["normal", "elementary", "middle", "high", "university"] {
+            let prompt = dictionary_explanation_prompt(mode);
+            assert!(prompt.contains("第一部分"));
+            assert!(prompt.contains("第二部分"));
+            assert!(prompt.contains("第三部分"));
+            assert!(prompt.contains("三部分都以各自贴合单词特点的动态 Markdown 三级标题"));
+            assert!(prompt.contains("词头卡片已展示按词性整理的简明释义"));
+            assert!(prompt.contains("==...=="));
+            assert!(!prompt.contains("多个常见词性用 `v.`"));
+            assert!(!prompt.contains("第一部分不写标题"));
+            assert!(!prompt.contains("[[BASE]]"));
+            assert!(!prompt.contains("[[MODE]]"));
+        }
+    }
+
+    #[test]
+    fn sentence_translation_target_is_based_only_on_original_text_and_direction() {
+        assert_eq!(
+            dictionary_translation_target_language("英汉互译", "I like cats."),
+            "中文（简体）"
+        );
+        assert_eq!(
+            dictionary_translation_target_language("英汉互译", "我喜欢猫。"),
+            "英语"
+        );
+        assert_eq!(
+            dictionary_translation_target_language("英译汉", "I like cats."),
+            "中文（简体）"
+        );
+        assert_eq!(
+            dictionary_translation_target_language("汉译英", "我喜欢猫。"),
+            "英语"
+        );
+    }
+
+    #[test]
+    fn selection_sentence_prompt_forces_full_translation_in_target_language() {
+        let prompt = selection_sentence_prompt("英语");
+        assert!(prompt.contains("完整句子或段落"));
+        assert!(prompt.contains("英语"));
+        assert!(prompt.contains("不要做词典释义"));
+    }
+
+    #[test]
+    fn sentence_style_guidance_changes_tone_without_changing_target_language() {
+        assert!(dictionary_translation_style_guidance("casual").contains("口语"));
+        assert!(dictionary_translation_style_guidance("formal").contains("专业"));
+        assert!(dictionary_translation_style_guidance("friendly").contains("友好"));
+        assert!(dictionary_translation_style_guidance("generic").contains("通用"));
+    }
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DictionaryExplanationResult {
+    text: String,
+    cached: bool,
+}
+
+#[tauri::command]
+fn dictionary_status(
+    state: State<'_, dictionary::DictionaryState>,
+) -> dictionary::DictionaryStatus {
+    state.status()
+}
+
+#[tauri::command]
+fn import_dictionary_db(
+    path: String,
+    state: State<'_, dictionary::DictionaryState>,
+) -> Result<dictionary::DictionaryStatus, String> {
+    let path = path.trim().trim_matches('"');
+    state.import(std::path::Path::new(path))
+}
+
+#[tauri::command]
+async fn download_import_dictionary(
+    app: tauri::AppHandle,
+    dictionary: State<'_, dictionary::DictionaryState>,
+    download: State<'_, DictionaryDownloadState>,
+    request_id: u32,
+) -> Result<dictionary::DictionaryStatus, String> {
+    let cancelled = download.begin(request_id);
+    let result = download_and_import_ecdict(&app, &dictionary, request_id, cancelled).await;
+    download.finish(request_id);
+    if let Err(error) = &result {
+        let cancelled = error == "下载已取消。";
+        emit_dictionary_progress(
+            &app,
+            DictionaryDownloadProgress {
+                request_id,
+                stage: if cancelled { "cancelled" } else { "error" }.into(),
+                downloaded_bytes: 0,
+                total_bytes: None,
+                percent: 0,
+                message: if cancelled {
+                    "下载已取消，临时文件已清理。".into()
+                } else {
+                    format!("{error} 可改用下方的本地文件导入。")
+                },
+            },
+        );
+    }
+    result
+}
+
+#[tauri::command]
+fn cancel_dictionary_download(request_id: u32, download: State<'_, DictionaryDownloadState>) {
+    download.cancel(request_id);
+}
+
+fn emit_dictionary_progress(app: &tauri::AppHandle, progress: DictionaryDownloadProgress) {
+    let _ = app.emit("dictionary://download-progress", progress);
+}
+
+async fn download_and_import_ecdict(
+    app: &tauri::AppHandle,
+    dictionary: &dictionary::DictionaryState,
+    request_id: u32,
+    cancelled: Arc<AtomicBool>,
+) -> Result<dictionary::DictionaryStatus, String> {
+    const DOWNLOAD_URL: &str =
+        "https://github.com/skywind3000/ECDICT/releases/download/1.0.28/ecdict-sqlite-28.zip";
+    let temp_dir = std::env::temp_dir().join("MiniTrans");
+    std::fs::create_dir_all(&temp_dir).map_err(|error| format!("无法创建临时下载目录：{error}"))?;
+    let files = DictionaryDownloadFiles {
+        archive: temp_dir.join(format!("ecdict-{request_id}.zip")),
+        database: temp_dir.join(format!("ecdict-{request_id}.db")),
+    };
+    let client = reqwest::Client::builder()
+        .user_agent("MiniTrans/0.1 ECDICT downloader")
+        .build()
+        .map_err(|error| format!("无法初始化下载连接：{error}"))?;
+    let response = tokio::select! {
+        response = client.get(DOWNLOAD_URL).send() => response.map_err(|error| format!("连接 ECDICT 下载源失败：{error}"))?,
+        _ = wait_for_cancellation(cancelled.clone()) => return Err("下载已取消。".into()),
+    };
+    let response = response
+        .error_for_status()
+        .map_err(|error| format!("ECDICT 下载源返回错误：{error}"))?;
+    let total_bytes = response.content_length();
+    let mut stream = response.bytes_stream();
+    let mut output = std::fs::File::create(&files.archive)
+        .map_err(|error| format!("无法创建临时压缩包：{error}"))?;
+    let mut downloaded_bytes = 0_u64;
+    loop {
+        let chunk = tokio::select! {
+            chunk = stream.next() => chunk,
+            _ = wait_for_cancellation(cancelled.clone()) => return Err("下载已取消。".into()),
+        };
+        let Some(chunk) = chunk else { break };
+        let chunk = chunk.map_err(|error| format!("ECDICT 下载中断：{error}"))?;
+        std::io::Write::write_all(&mut output, &chunk)
+            .map_err(|error| format!("写入临时压缩包失败：{error}"))?;
+        downloaded_bytes += chunk.len() as u64;
+        let percent = total_bytes
+            .filter(|total| *total > 0)
+            .map(|total| ((downloaded_bytes.saturating_mul(85) / total).min(85)) as u8)
+            .unwrap_or(0);
+        emit_dictionary_progress(
+            app,
+            DictionaryDownloadProgress {
+                request_id,
+                stage: "downloading".into(),
+                downloaded_bytes,
+                total_bytes,
+                percent,
+                message: "正在下载 ECDICT…".into(),
+            },
+        );
+    }
+    std::io::Write::flush(&mut output).map_err(|error| format!("完成压缩包写入失败：{error}"))?;
+    output
+        .sync_all()
+        .map_err(|error| format!("同步压缩包失败：{error}"))?;
+
+    emit_dictionary_progress(
+        app,
+        DictionaryDownloadProgress {
+            request_id,
+            stage: "extracting".into(),
+            downloaded_bytes,
+            total_bytes,
+            percent: 88,
+            message: "下载完成，正在解压数据库…".into(),
+        },
+    );
+    let archive_file = std::fs::File::open(&files.archive)
+        .map_err(|error| format!("无法打开已下载压缩包：{error}"))?;
+    let mut archive = zip::ZipArchive::new(archive_file)
+        .map_err(|error| format!("ECDICT ZIP 文件无效：{error}"))?;
+    let database_index = (0..archive.len())
+        .find(|index| {
+            archive
+                .by_index(*index)
+                .map(|entry| !entry.is_dir() && entry.name().to_ascii_lowercase().ends_with(".db"))
+                .unwrap_or(false)
+        })
+        .ok_or_else(|| "压缩包中没有找到 .db 数据库文件。".to_string())?;
+    let mut database_entry = archive
+        .by_index(database_index)
+        .map_err(|error| format!("无法读取压缩包中的数据库：{error}"))?;
+    let mut database_output = std::fs::File::create(&files.database)
+        .map_err(|error| format!("无法创建临时数据库文件：{error}"))?;
+    std::io::copy(&mut database_entry, &mut database_output)
+        .map_err(|error| format!("解压 ECDICT 数据库失败：{error}"))?;
+    database_output
+        .sync_all()
+        .map_err(|error| format!("同步解压数据库失败：{error}"))?;
+    drop(database_entry);
+    drop(archive);
+
+    emit_dictionary_progress(
+        app,
+        DictionaryDownloadProgress {
+            request_id,
+            stage: "validating".into(),
+            downloaded_bytes,
+            total_bytes,
+            percent: 93,
+            message: "数据库已解压，正在校验表结构…".into(),
+        },
+    );
+    let status = dictionary.import_with_validation_callback(&files.database, || {
+        emit_dictionary_progress(
+            app,
+            DictionaryDownloadProgress {
+                request_id,
+                stage: "installing".into(),
+                downloaded_bytes,
+                total_bytes,
+                percent: 98,
+                message: "校验通过，正在安装词库…".into(),
+            },
+        );
+    })?;
+    emit_dictionary_progress(
+        app,
+        DictionaryDownloadProgress {
+            request_id,
+            stage: "complete".into(),
+            downloaded_bytes,
+            total_bytes,
+            percent: 100,
+            message: "ECDICT 已导入，可以开始本地查词。".into(),
+        },
+    );
+    Ok(status)
+}
+
+#[tauri::command]
+fn dictionary_lookup_local(
+    query: String,
+    state: State<'_, dictionary::DictionaryState>,
+) -> Result<Option<String>, String> {
+    state.lookup(&query)
+}
+
+fn dictionary_cache_key(
+    config: &config::AppConfig,
+    query: &str,
+    direction: &str,
+    mode: &str,
+) -> String {
+    let mut digest = Sha256::new();
+    digest.update(b"minitrans-dictionary-explanation-v5\0");
+    digest.update(format!(
+        "{:?}\0{}\0{}\0{}\0{}\0{}",
+        config.api_mode,
+        direction.trim(),
+        mode.trim(),
+        config.model.trim(),
+        config
+            .endpoint()
+            .map(|url| url.to_string())
+            .unwrap_or_default(),
+        query.trim().to_lowercase()
+    ));
+    format!("{:x}", digest.finalize())
+}
+
+fn strip_dictionary_internal_markers(text: &str) -> String {
+    let mut output = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find("[[") {
+        output.push_str(&rest[..start]);
+        let marker = &rest[start + 2..];
+        if let Some(end) = marker.find("]]") {
+            rest = &marker[end + 2..];
+        } else {
+            rest = "";
+        }
+    }
+    output.push_str(rest);
+    output
+        .lines()
+        .map(str::trim_end)
+        .collect::<Vec<_>>()
+        .join("\n")
+        .trim()
+        .to_string()
+}
+
+#[derive(Default)]
+struct DictionaryExplainMetrics {
+    cache_hit: Option<bool>,
+    ttft_ms: Option<u128>,
+}
+
+fn dictionary_explain_status(result: &Result<DictionaryExplanationResult, String>) -> &'static str {
+    match result {
+        Ok(_) => "ok",
+        Err(error) if error.contains("超时") || error.contains("timeout") => "timeout",
+        Err(error) if error.contains("取消") => "cancelled",
+        Err(_) => "error",
+    }
+}
+
+async fn request_dictionary_explanation(
+    app: &tauri::AppHandle,
+    config: &config::AppConfig,
+    query: &str,
+    request_id: u32,
+    cancelled: Arc<AtomicBool>,
+    metrics: Arc<Mutex<DictionaryExplainMetrics>>,
+) -> Result<String, String> {
+    let first_chunk_metrics = Arc::clone(&metrics);
+    let explanation = translator::translate_to_with_first_chunk(
+        app,
+        config,
+        query.to_string(),
+        request_id,
+        "settings",
+        "dictionary://explanation-chunk",
+        move |ttft| {
+            let mut metrics = first_chunk_metrics
+                .lock()
+                .expect("dictionary explain metrics mutex poisoned");
+            if metrics.ttft_ms.is_none() {
+                metrics.ttft_ms = Some(ttft.as_millis());
+            }
+        },
+    );
+    let cancellation = wait_for_cancellation(cancelled);
+    tokio::pin!(explanation);
+    tokio::pin!(cancellation);
+    match futures_util::future::select(explanation, cancellation).await {
+        futures_util::future::Either::Left((result, _)) => result,
+        futures_util::future::Either::Right(((), _)) => Err("AI 词典讲解已取消。".into()),
+    }
+}
+
+#[tauri::command]
+async fn dictionary_explain(
+    app: tauri::AppHandle,
+    config_state: State<'_, config::ConfigState>,
+    dictionary: State<'_, dictionary::DictionaryState>,
+    translation: State<'_, DictionaryAiState>,
+    query: String,
+    request_id: u32,
+    refresh: bool,
+) -> Result<DictionaryExplanationResult, String> {
+    let started = std::time::Instant::now();
+    let metrics = Arc::new(Mutex::new(DictionaryExplainMetrics::default()));
+    let result = dictionary_explain_inner(
+        app,
+        config_state.get(),
+        &dictionary,
+        &translation,
+        query,
+        request_id,
+        refresh,
+        Arc::clone(&metrics),
+    )
+    .await;
+    let (cache_hit, ttft_ms) = {
+        let metrics = metrics
+            .lock()
+            .expect("dictionary explain metrics mutex poisoned");
+        (metrics.cache_hit, metrics.ttft_ms)
+    };
+    startup_log(&format!(
+        "dictionary_ai request_id={request_id} cache_hit={} ttft_ms={} total_ms={} status={}",
+        cache_hit
+            .map(|hit| hit.to_string())
+            .unwrap_or_else(|| "unknown".into()),
+        ttft_ms
+            .map(|ms| ms.to_string())
+            .unwrap_or_else(|| "none".into()),
+        started.elapsed().as_millis(),
+        dictionary_explain_status(&result),
+    ));
+    result
+}
+
+async fn dictionary_explain_inner(
+    app: tauri::AppHandle,
+    config: config::AppConfig,
+    dictionary: &dictionary::DictionaryState,
+    translation: &DictionaryAiState,
+    query: String,
+    request_id: u32,
+    refresh: bool,
+    metrics: Arc<Mutex<DictionaryExplainMetrics>>,
+) -> Result<DictionaryExplanationResult, String> {
+    if config.api_mode == config::ApiMode::Youdao {
+        return Err(
+            "AI 词典讲解需要大模型 API，请切换到 OpenAI 兼容、Claude 或 Gemini 服务。".into(),
+        );
+    }
+    let direction = config.target_language.as_str();
+    let mode = config.dictionary_difficulty.as_str();
+    let cache_key = dictionary_cache_key(&config, &query, direction, mode);
+    let cached = if refresh {
+        None
+    } else {
+        dictionary.cached_explanation(&cache_key)?
+    };
+    metrics
+        .lock()
+        .expect("dictionary explain metrics mutex poisoned")
+        .cache_hit = Some(cached.is_some());
+    if let Some(text) = cached {
+        return Ok(DictionaryExplanationResult {
+            text: strip_dictionary_internal_markers(&text),
+            cached: true,
+        });
+    }
+
+    let cancelled = translation.0.begin(request_id);
+    let mut explain_config = config.clone();
+    explain_config.system_prompt = dictionary_explanation_prompt(mode);
+    let result = request_dictionary_explanation(
+        &app,
+        &explain_config,
+        &query,
+        request_id,
+        cancelled,
+        Arc::clone(&metrics),
+    )
+    .await;
+    translation.0.finish(request_id);
+    let text = strip_dictionary_internal_markers(&result?);
+    if text.trim().is_empty() {
+        return Err("AI 词典讲解未返回有效内容，请重试。".into());
+    }
+    if let Err(error) = dictionary.save_explanation(&cache_key, &query, &text) {
+        startup_log(&format!(
+            "dictionary_ai request_id={request_id} could not save complete explanation cache: {error}"
+        ));
+    }
+    Ok(DictionaryExplanationResult {
+        text,
+        cached: false,
+    })
+}
+
+#[tauri::command]
+fn cancel_dictionary_explanation(request_id: u32, translation: State<'_, DictionaryAiState>) {
+    translation.0.cancel(request_id);
+}
+
+#[tauri::command]
+async fn dictionary_lookup(
+    app: tauri::AppHandle,
+    state: State<'_, config::ConfigState>,
+    translation: State<'_, TranslationState>,
+    query: String,
+    request_id: u32,
+) -> Result<String, String> {
+    let cancelled = translation.begin(request_id);
+    let mut config = state.get();
+    if config.api_mode == config::ApiMode::Youdao {
+        translation.finish(request_id);
+        return Err("词典查询需要支持大模型的 API 配置，请在“翻译服务”中选择 OpenAI 兼容、Claude 或 Gemini 服务。".into());
+    }
+    config.system_prompt = format!(
+        "{}\n\n{}",
+        dictionary_lookup_mode_guidance(&config.dictionary_difficulty),
+        DICTIONARY_LOOKUP_SCHEMA
+    );
+    let lookup_future = translator::translate(&app, &config, query, request_id);
+    let cancellation_future = wait_for_cancellation(cancelled);
+    tokio::pin!(lookup_future);
+    tokio::pin!(cancellation_future);
+    let result = match futures_util::future::select(lookup_future, cancellation_future).await {
+        futures_util::future::Either::Left((result, _)) => result,
+        futures_util::future::Either::Right(((), _)) => Err("词典查询已取消。".into()),
+    };
+    translation.finish(request_id);
+    result
+}
+
+#[tauri::command]
+async fn translate_dictionary_text(
+    app: tauri::AppHandle,
+    state: State<'_, config::ConfigState>,
+    translation: State<'_, DictionaryTextTranslationState>,
+    text: String,
+    direction: String,
+    style: String,
+    request_id: u32,
+) -> Result<String, String> {
+    let cancelled = translation.0.begin(request_id);
+    let mut config = state.get();
+    config.target_language = dictionary_translation_target_language(&direction, &text).into();
+    config.system_prompt = format!(
+        "{}\n{}\n目标语言严格锁定为：{}。请先完成准确翻译，并严格只输出目标语言译文；不要用源语言改写、润色或复述原文。只调整译文语气，不要改变目标语言。\n\n{}",
+        dictionary_difficulty_guidance(&config.dictionary_difficulty),
+        dictionary_translation_style_guidance(&style),
+        config.target_language,
+        config.system_prompt,
+    );
+    let translate_future = translator::translate_to(
+        &app,
+        &config,
+        text,
+        request_id,
+        "settings",
+        "dictionary-text-translation://chunk",
+    );
+    let cancellation_future = wait_for_cancellation(cancelled);
+    tokio::pin!(translate_future);
+    tokio::pin!(cancellation_future);
+    let result = match futures_util::future::select(translate_future, cancellation_future).await {
+        futures_util::future::Either::Left((result, _)) => result,
+        futures_util::future::Either::Right(((), _)) => Err("翻译已取消。".into()),
+    };
+    translation.0.finish(request_id);
+    result
+}
+
+#[tauri::command]
+fn cancel_dictionary_text_translation(
+    request_id: u32,
+    translation: State<'_, DictionaryTextTranslationState>,
+) {
+    translation.0.cancel(request_id);
+}
+
+pub(crate) fn clamp_window_to_work_area(window: &tauri::WebviewWindow) -> Result<(), String> {
+    let monitor = window
+        .current_monitor()
+        .map_err(|error| error.to_string())?
+        .or(window
+            .primary_monitor()
+            .map_err(|error| error.to_string())?)
+        .ok_or_else(|| "无法获取当前显示器工作区。".to_string())?;
+    let area = monitor.work_area();
+    let size = window.outer_size().map_err(|error| error.to_string())?;
+    let position = window.outer_position().map_err(|error| error.to_string())?;
+    let margin = (12.0 * monitor.scale_factor()).round() as i32;
+    let min_x = area.position.x.saturating_add(margin);
+    let min_y = area.position.y.saturating_add(margin);
+    let max_x = area
+        .position
+        .x
+        .saturating_add(area.size.width as i32)
+        .saturating_sub(size.width as i32)
+        .saturating_sub(margin)
+        .max(min_x);
+    let max_y = area
+        .position
+        .y
+        .saturating_add(area.size.height as i32)
+        .saturating_sub(size.height as i32)
+        .saturating_sub(margin)
+        .max(min_y);
+    let x = position.x.clamp(min_x, max_x);
+    let y = position.y.clamp(min_y, max_y);
+    if x != position.x || y != position.y {
+        window
+            .set_position(tauri::PhysicalPosition::new(x, y))
+            .map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn set_loading_style(
+    style: String,
+    app: tauri::AppHandle,
+    state: State<'_, config::ConfigState>,
+) -> Result<(), String> {
+    state.set_loading_style(style.clone())?;
+    app.emit("minitrans://loading-style", style)
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn show_main_window(app: tauri::AppHandle) -> Result<(), String> {
+    let window = app
+        .get_webview_window("translator")
+        .ok_or_else(|| "translator window is unavailable".to_string())?;
+    center_window_once(&window, &TRANSLATOR_CENTERED_ONCE, "translator")?;
+    clamp_window_to_work_area(&window)?;
+    window.show().map_err(|error| error.to_string())?;
+    window.set_focus().map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn show_translation_window(app: tauri::AppHandle) -> Result<(), String> {
+    let text = selection::current_selection()?.ok_or("没有可翻译的选中文本")?;
+    let window = app
+        .get_webview_window("translator")
+        .ok_or_else(|| "translator window is unavailable".to_string())?;
+    let new_session = !window.is_visible().unwrap_or(false);
+    if let Some(toolbar) = app.get_webview_window("toolbar") {
+        let position = toolbar.outer_position().ok();
+        let _ = toolbar.hide();
+        if let Some(position) = position {
+            let _ = window.set_position(position);
+        }
+    }
+    clamp_window_to_work_area(&window)?;
+    window.show().map_err(|error| error.to_string())?;
+    let _ = window.set_focus();
+    app.emit_to(
+        "translator",
+        "minitrans://selection",
+        serde_json::json!({ "text": text, "new_session": new_session }),
+    )
+    .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn hide_main_window(
+    app: tauri::AppHandle,
+    translation: State<'_, TranslationState>,
+) -> Result<(), String> {
+    translation.cancel_active();
+    let window = app
+        .get_webview_window("translator")
+        .ok_or_else(|| "translator window is unavailable".to_string())?;
+    if tray::is_visible() {
+        window.hide().map_err(|error| error.to_string())
+    } else {
+        window.show().map_err(|error| error.to_string())?;
+        window
+            .set_skip_taskbar(false)
+            .map_err(|error| error.to_string())?;
+        let _ = window.set_focus();
+        Err("系统托盘当前不可用，窗口已留在任务栏。关闭按钮不能收进托盘。".into())
+    }
+}
+
+#[tauri::command]
+fn minimize_window(app: tauri::AppHandle, label: String) -> Result<(), String> {
+    let window = app
+        .get_webview_window(&label)
+        .ok_or_else(|| format!("window {label} is unavailable"))?;
+    window
+        .set_skip_taskbar(false)
+        .map_err(|error| error.to_string())?;
+    window.minimize().map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn show_settings_window(app: tauri::AppHandle) -> Result<(), String> {
+    let window = app
+        .get_webview_window("settings")
+        .ok_or_else(|| "settings window is unavailable".to_string())?;
+    center_window_once(&window, &SETTINGS_CENTERED_ONCE, "settings")?;
+    window
+        .set_always_on_top(false)
+        .map_err(|error| error.to_string())?;
+    window
+        .set_skip_taskbar(false)
+        .map_err(|error| error.to_string())?;
+    window.show().map_err(|error| error.to_string())?;
+    window.set_focus().map_err(|error| error.to_string())
+}
+
+pub fn present_settings(window: &tauri::WebviewWindow) -> Result<(), String> {
+    center_window_once(window, &SETTINGS_CENTERED_ONCE, "settings")?;
+    window
+        .set_always_on_top(false)
+        .map_err(|error| error.to_string())?;
+    window
+        .set_skip_taskbar(false)
+        .map_err(|error| error.to_string())?;
+    window.show().map_err(|error| error.to_string())?;
+    window.set_focus().map_err(|error| error.to_string())
+}
+
+fn center_window_once(
+    window: &tauri::WebviewWindow,
+    centered: &std::sync::atomic::AtomicBool,
+    label: &str,
+) -> Result<(), String> {
+    if centered
+        .compare_exchange(
+            false,
+            true,
+            std::sync::atomic::Ordering::AcqRel,
+            std::sync::atomic::Ordering::Acquire,
+        )
+        .is_ok()
+    {
+        if let Err(error) = window.center() {
+            centered.store(false, std::sync::atomic::Ordering::Release);
+            return Err(format!("无法首次居中 {label} 窗口：{error}"));
+        }
+        startup_log(&format!("centered {label} window on first presentation"));
+    }
+    Ok(())
+}
+
+pub(crate) fn present_dictionary_window(app: &tauri::AppHandle) -> Result<(), String> {
+    let window = if let Some(window) = app.get_webview_window("settings") {
+        window
+    } else {
+        let config = app
+            .config()
+            .app
+            .windows
+            .iter()
+            .find(|config| config.label == "settings")
+            .ok_or_else(|| "settings window configuration is unavailable".to_string())?;
+        let builder = tauri::WebviewWindowBuilder::from_config(app, config)
+            .map_err(|error| error.to_string())?;
+        #[cfg(windows)]
+        let builder = builder
+            .data_directory(select_webview_data_dir(app).map_err(|error| error.to_string())?);
+        let window = builder
+            .icon(tray::app_icon().map_err(|error| error.to_string())?)
+            .map_err(|error| error.to_string())?
+            .build()
+            .map_err(|error| error.to_string())?;
+        if let Err(error) = window.set_zoom(1.0) {
+            startup_log(&format!("could not reset settings zoom: {error}"));
+        }
+        #[cfg(windows)]
+        round_window(&window);
+        window
+    };
+    window.unminimize().map_err(|error| error.to_string())?;
+    center_window_once(&window, &SETTINGS_CENTERED_ONCE, "settings")?;
+    window.show().map_err(|error| error.to_string())?;
+    window.set_focus().map_err(|error| error.to_string())?;
+    app.emit_to("settings", "minitrans://navigate-to", "dictionary")
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn hide_window(app: tauri::AppHandle, label: String) -> Result<(), String> {
+    if label == "translator" {
+        app.state::<TranslationState>().cancel_active();
+    }
+    let window = app
+        .get_webview_window(&label)
+        .ok_or_else(|| format!("window {label} is unavailable"))?;
+    if tray::is_visible() {
+        window.hide().map_err(|error| error.to_string())
+    } else {
+        window.show().map_err(|error| error.to_string())?;
+        window
+            .set_skip_taskbar(false)
+            .map_err(|error| error.to_string())?;
+        let _ = window.set_focus();
+        Err("系统托盘当前不可用，窗口已留在任务栏。".into())
+    }
+}
+
+#[tauri::command]
+async fn translate(
+    app: tauri::AppHandle,
+    state: State<'_, config::ConfigState>,
+    translation: State<'_, TranslationState>,
+    text: String,
+    request_id: u32,
+    target_language: Option<String>,
+    force_sentence_translation: Option<bool>,
+) -> Result<String, String> {
+    let cancelled = translation.begin(request_id);
+    let mut config = state.get();
+    if let Some(target) = target_language.filter(|target| {
+        matches!(target.as_str(), "中文（简体）" | "英语" | "日语" | "韩语" | "法语" | "德语")
+    }) {
+        config.target_language = target;
+    }
+    if force_sentence_translation.unwrap_or(false) {
+        config.system_prompt = selection_sentence_prompt(&config.target_language);
+    }
+    let translation_future = translator::translate(&app, &config, text, request_id);
+    let cancellation_future = wait_for_cancellation(cancelled);
+    tokio::pin!(translation_future);
+    tokio::pin!(cancellation_future);
+    let result = match futures_util::future::select(translation_future, cancellation_future).await {
+        futures_util::future::Either::Left((result, _)) => result,
+        futures_util::future::Either::Right(((), _)) => Err("翻译请求已取消。".into()),
+    };
+    translation.finish(request_id);
+    result
+}
+
+#[tauri::command]
+fn cancel_translation(request_id: u32, translation: State<'_, TranslationState>) {
+    translation.cancel(request_id);
+}
+
+#[tauri::command]
+async fn fetch_models(config: config::AppConfig) -> Result<Vec<String>, String> {
+    translator::fetch_models(&config).await
+}
+
+#[tauri::command]
+fn set_translation_pinned(app: tauri::AppHandle, pinned: bool) -> Result<(), String> {
+    TRANSLATION_PINNED.store(pinned, std::sync::atomic::Ordering::Release);
+    let window = app
+        .get_webview_window("translator")
+        .ok_or_else(|| "translator window is unavailable".to_string())?;
+    window
+        .set_always_on_top(pinned)
+        .map_err(|error| error.to_string())?;
+    Ok(())
+}
+
+#[tauri::command]
+fn resize_translation_window(app: tauri::AppHandle, height: f64) -> Result<(), String> {
+    if !height.is_finite() {
+        return Err("invalid window height".into());
+    }
+    let window = app
+        .get_webview_window("translator")
+        .ok_or_else(|| "translator window is unavailable".to_string())?;
+    let scale = window.scale_factor().map_err(|error| error.to_string())?;
+    let width = 384.0;
+    let max_height = window
+        .current_monitor()
+        .map_err(|error| error.to_string())?
+        .map(|monitor| monitor.work_area().size.height as f64 / scale - 24.0)
+        .unwrap_or(560.0)
+        .min(560.0);
+    let target = height.clamp(240.0, max_height.max(240.0));
+    window
+        .set_size(tauri::LogicalSize::new(width, target))
+        .map_err(|error| error.to_string())?;
+    clamp_window_to_work_area(&window)
+}
+
+pub fn startup_log(message: &str) {
+    use std::io::Write;
+    static LOG_LOCK: Mutex<()> = Mutex::new(());
+    let _guard = LOG_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let dir = std::env::var_os("LOCALAPPDATA")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
+        .join("MiniTrans");
+    if std::fs::create_dir_all(&dir).is_ok() {
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(dir.join("startup.log"))
+        {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default();
+            let seconds = now.as_secs();
+            let millis = now.subsec_millis();
+            let _ = writeln!(
+                file,
+                "[{seconds}.{millis:03} UTC] [pid={}] {message}",
+                std::process::id()
+            );
+        }
+    }
+}
+
+#[cfg(windows)]
+fn prepare_webview_data_dir(dir: &std::path::Path) -> std::io::Result<()> {
+    use std::io::Write;
+
+    startup_log(&format!(
+        "attempting WebView2 data directory: {}",
+        dir.display()
+    ));
+    std::fs::create_dir_all(dir).map_err(|error| {
+        startup_log(&format!(
+            "WebView2 data directory create failed at {}: {error}",
+            dir.display()
+        ));
+        error
+    })?;
+
+    let probe = dir.join(format!("startup-write-{}.tmp", std::process::id()));
+    let result = (|| {
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&probe)?;
+        file.write_all(b"MiniTrans WebView2 profile write check")?;
+        file.sync_all()?;
+        Ok::<(), std::io::Error>(())
+    })();
+    let _ = std::fs::remove_file(&probe);
+    result.map_err(|error| {
+        startup_log(&format!(
+            "WebView2 data directory write test failed at {}: {error}",
+            dir.display()
+        ));
+        error
+    })?;
+
+    startup_log(&format!("WebView2 data directory ready: {}", dir.display()));
+    Ok(())
+}
+
+#[cfg(windows)]
+fn select_webview_data_dir(app: &tauri::AppHandle) -> std::io::Result<std::path::PathBuf> {
+    let preferred = match app.path().app_local_data_dir() {
+        Ok(path) => Some(path.join("webview2")),
+        Err(error) => {
+            startup_log(&format!(
+                "WebView2 preferred directory lookup failed: {error}"
+            ));
+            None
+        }
+    };
+
+    let fallback_exe_dir = match std::env::current_exe().and_then(|path| {
+        path.parent()
+            .map(std::path::Path::to_path_buf)
+            .ok_or_else(|| std::io::Error::other("当前 exe 路径没有父目录"))
+    }) {
+        Ok(path) => Some(path.join("data").join("webview2")),
+        Err(error) => {
+            startup_log(&format!(
+                "WebView2 exe-directory fallback unavailable: {error}"
+            ));
+            None
+        }
+    };
+
+    let mut candidates = Vec::new();
+    if let Some(path) = preferred {
+        candidates.push(path);
+    }
+    candidates.push(std::env::temp_dir().join("MiniTrans-WebView2"));
+    if let Some(path) = fallback_exe_dir {
+        candidates.push(path);
+    }
+
+    let mut failures = Vec::new();
+    for candidate in candidates {
+        match prepare_webview_data_dir(&candidate) {
+            Ok(()) => return Ok(candidate),
+            Err(error) => failures.push(format!("{}: {error}", candidate.display())),
+        }
+    }
+
+    Err(std::io::Error::other(format!(
+        "所有 WebView2 数据目录均不可用：{}",
+        failures.join("；")
+    )))
+}
+
+#[cfg(windows)]
+fn round_window(window: &tauri::WebviewWindow) {
+    use windows_sys::Win32::Graphics::Gdi::{CreateRoundRectRgn, DeleteObject, SetWindowRgn};
+    let (Ok(hwnd), Ok(size), Ok(scale)) =
+        (window.hwnd(), window.outer_size(), window.scale_factor())
+    else {
+        return;
+    };
+    if size.width == 0 || size.height == 0 {
+        return;
+    }
+    let radius = if window.label() == "toolbar" {
+        10.0
+    } else {
+        13.0
+    };
+    let diameter = (radius * 2.0 * scale).round() as i32;
+    unsafe {
+        let region = CreateRoundRectRgn(
+            0,
+            0,
+            size.width as i32 + 1,
+            size.height as i32 + 1,
+            diameter,
+            diameter,
+        );
+        if !region.is_null() && SetWindowRgn(hwnd.0, region, 1) == 0 {
+            DeleteObject(region);
+        }
+    }
+}
+
+pub fn run() -> tauri::Result<()> {
+    startup_log("stage=single_instance.plugin_registration.begin");
+    let builder =
+        tauri::Builder::default().plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
+            if let Err(error) = present_dictionary_window(app) {
+                startup_log(&format!(
+                    "single-instance dictionary presentation failed: {error}"
+                ));
+            }
+        }));
+    startup_log("stage=single_instance.plugin_registration.complete");
+    startup_log("stage=config.load.begin");
+    let config = config::load();
+    startup_log("stage=config.load.complete");
+    builder
+        .manage(config::ConfigState::new(config))
+        .manage(TranslationState::default())
+        .manage(DictionaryAiState::default())
+        .manage(DictionaryTextTranslationState::default())
+        .manage(DictionaryDownloadState::default())
+        .invoke_handler(tauri::generate_handler![
+            get_config,
+            save_config,
+            set_motion_level,
+            set_loading_style,
+            set_text_reveal_style,
+            set_reading_typography,
+            dictionary_lookup,
+            dictionary_status,
+            import_dictionary_db,
+            download_import_dictionary,
+            cancel_dictionary_download,
+            dictionary_lookup_local,
+            dictionary_explain,
+            cancel_dictionary_explanation,
+            translate_dictionary_text,
+            cancel_dictionary_text_translation,
+            show_main_window,
+            show_translation_window,
+            hide_main_window,
+            minimize_window,
+            show_settings_window,
+            hide_window,
+            translate,
+            cancel_translation,
+            fetch_models,
+            set_translation_pinned,
+            resize_translation_window
+        ])
+        .setup(|app| {
+            startup_log("stage=single_instance.check.passed; setup.entered");
+            startup_log("stage=dictionary_state.prepare.begin");
+            let dictionary_root = app
+                .path()
+                .app_local_data_dir()
+                .map_err(std::io::Error::other)?
+                .join("dictionary");
+            app.manage(dictionary::DictionaryState::new_deferred(dictionary_root));
+            startup_log("stage=dictionary_state.prepare.complete; SQLite deferred to worker");
+            #[cfg(windows)]
+            let webview_data = {
+                startup_log("stage=webview_data_directory.select.begin");
+                let selected = select_webview_data_dir(&app.handle())?;
+                startup_log("stage=webview_data_directory.select.complete");
+                selected
+            };
+            for config in app.config().app.windows.clone() {
+                startup_log(&format!("stage=window.create.begin label={}", config.label));
+                let result = tauri::WebviewWindowBuilder::from_config(app.handle(), &config)
+                    .and_then(|builder| {
+                        #[cfg(windows)]
+                        let builder = builder.data_directory(webview_data.clone());
+                        builder.icon(tray::app_icon()?)?.build()
+                    });
+                let window = result.map_err(|error| {
+                    let message = format!("could not create {} window: {error}", config.label);
+                    startup_log(&message);
+                    std::io::Error::other(message)
+                })?;
+                startup_log(&format!("stage=window.create.complete label={}", config.label));
+                if let Err(error) = window.set_zoom(1.0) {
+                    startup_log(&format!("could not reset {} zoom: {error}", config.label));
+                }
+                #[cfg(windows)]
+                if config.label != "settings" {
+                    round_window(&window);
+                } else {
+                    startup_log("settings uses the native decorated Windows frame");
+                }
+            }
+            startup_log("stage=tray.create.begin");
+            let tray_result = tray::install(&app.handle());
+            if let Err(error) = &tray_result {
+                startup_log(&format!("system tray creation failed; continuing with visible window: {error}"));
+            } else {
+                startup_log("stage=tray.create.complete");
+            }
+            if tray_result.is_err() {
+                for label in ["settings", "translator"] {
+                    if let Some(window) = app.get_webview_window(label) {
+                        window.set_skip_taskbar(false)?;
+                        startup_log(&format!("{label} window will remain available in the taskbar without a tray icon"));
+                    }
+                }
+            }
+            startup_log("stage=main_window.show.begin label=settings");
+            present_dictionary_window(&app.handle()).map_err(std::io::Error::other)?;
+            startup_log("stage=main_window.show.complete label=settings");
+            let dictionary_app = app.handle().clone();
+            std::thread::spawn(move || {
+                startup_log("stage=sqlite.initialize.begin worker=1");
+                dictionary_app
+                    .state::<dictionary::DictionaryState>()
+                    .initialize();
+                let status = dictionary_app
+                    .state::<dictionary::DictionaryState>()
+                    .status();
+                startup_log(&format!(
+                    "stage=sqlite.initialize.complete ecdict={} cache={}",
+                    status.available, status.cache_available
+                ));
+                if let Err(error) = dictionary_app.emit("dictionary://status", status) {
+                    startup_log(&format!("stage=sqlite.status_event.failed error={error}"));
+                }
+            });
+            startup_log("stage=setup.complete");
+            if tray_result.is_err() {
+                let handle = app.handle().clone();
+                std::thread::spawn(move || {
+                    for attempt in 1..=5 {
+                        std::thread::sleep(std::time::Duration::from_secs(attempt));
+                        match tray::install(&handle) {
+                            Ok(()) => {
+                                startup_log(&format!("system tray retry succeeded on attempt {attempt}"));
+                                return;
+                            }
+                            Err(error) => startup_log(&format!("system tray retry {attempt} failed: {error}")),
+                        }
+                    }
+                    startup_log("system tray retries exhausted; visible application window remains available");
+                });
+            }
+            let handle = app.handle().clone();
+            std::thread::spawn(move || match selection::install(&handle) {
+                Ok(()) => startup_log("selection listener initialized"),
+                Err(error) => startup_log(&format!("selection listener unavailable: {error}")),
+            });
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            #[cfg(windows)]
+            if matches!(
+                event,
+                tauri::WindowEvent::Resized(_) | tauri::WindowEvent::ScaleFactorChanged { .. }
+            ) {
+                if window.label() != "settings" {
+                    if let Some(webview) = window.get_webview_window(window.label()) {
+                    round_window(&webview);
+                    }
+                }
+            }
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                api.prevent_close();
+                if window.label() == "translator" {
+                    window
+                        .app_handle()
+                        .state::<TranslationState>()
+                        .cancel_active();
+                }
+                if tray::is_visible() {
+                    let _ = window.hide();
+                } else {
+                    let _ = window.set_skip_taskbar(false);
+                    let _ = window.show();
+                }
+            }
+            if window.label() == "translator"
+                && matches!(event, tauri::WindowEvent::Focused(true))
+                && window.is_visible().unwrap_or(false)
+                && tray::is_visible()
+            {
+                let _ = window.set_skip_taskbar(true);
+            }
+            if tray::is_visible()
+                && !TRANSLATION_PINNED.load(std::sync::atomic::Ordering::Acquire)
+                && matches!(event, tauri::WindowEvent::Focused(false))
+                && window.label() == "translator"
+            {
+                // The toolbar stays available while the translator loses focus.
+                window
+                    .app_handle()
+                    .state::<TranslationState>()
+                    .cancel_active();
+                let _ = window.hide();
+            }
+        })
+        .run(tauri::generate_context!())
+}

@@ -1,0 +1,110 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import ReactMarkdown, { type Components } from 'react-markdown';
+import type { Pluggable, PluggableList } from 'unified';
+import type { TextRevealStyle, MotionLevel } from '../types';
+
+type HastNode = {
+  type: string;
+  value?: string;
+  tagName?: string;
+  properties?: Record<string, unknown>;
+  children?: HastNode[];
+};
+
+function collectText(node: HastNode): string {
+  if (node.type === 'text') return node.value ?? '';
+  return (node.children ?? []).map(collectText).join('');
+}
+
+function makeRevealPlugin(previousText: React.MutableRefObject<string>): Pluggable {
+  return function revealNewText() {
+    return (tree: unknown) => {
+      const root = tree as HastNode;
+      const current = collectText(root);
+      const previous = previousText.current;
+      let sharedPrefix = 0;
+      while (sharedPrefix < previous.length && sharedPrefix < current.length && previous[sharedPrefix] === current[sharedPrefix]) sharedPrefix += 1;
+
+      let offset = 0;
+      const markNewText = (parent: HastNode) => {
+        const children = parent.children;
+        if (!children) return;
+        const next: HastNode[] = [];
+        for (const child of children) {
+          if (child.type === 'text') {
+            const value = child.value ?? '';
+            const start = offset;
+            const end = start + value.length;
+            offset = end;
+            if (end <= sharedPrefix || value.length === 0) {
+              next.push(child);
+              continue;
+            }
+            const prefixLength = Math.max(0, sharedPrefix - start);
+            if (prefixLength > 0) next.push({ ...child, value: value.slice(0, prefixLength) });
+            next.push({
+              type: 'element',
+              tagName: 'span',
+              properties: { className: ['text-reveal-new'] },
+              children: [{ type: 'text', value: value.slice(prefixLength) }],
+            });
+          } else {
+            markNewText(child);
+            next.push(child);
+          }
+        }
+        parent.children = next;
+      };
+      markNewText(root);
+      previousText.current = current;
+    };
+  } as Pluggable;
+}
+
+export function ScrambledText({ text, motion }: { text: string; motion: MotionLevel }) {
+  const [display, setDisplay] = useState(text);
+  useEffect(() => {
+    if (motion === 'off' || text.length === 0) {
+      setDisplay(text);
+      return;
+    }
+    const glyphs = ['文', 'A', 'あ', '한', 'α'];
+    const duration = motion === 'high' ? 550 : motion === 'low' ? 380 : 480;
+    const frameInterval = motion === 'high' ? 60 : motion === 'low' ? 45 : 50;
+    const started = performance.now();
+    const timer = window.setInterval(() => {
+      const elapsed = performance.now() - started;
+      if (elapsed >= duration) {
+        setDisplay(text);
+        window.clearInterval(timer);
+        return;
+      }
+      const settled = Math.floor((elapsed / duration) * Array.from(text).length);
+      setDisplay(Array.from(text).map((character, index) => index < settled ? character : glyphs[Math.floor(Math.random() * glyphs.length)]).join(''));
+    }, frameInterval);
+    return () => window.clearInterval(timer);
+  }, [text, motion]);
+  return <span className="text-reveal-new text-reveal-scramble">{display}</span>;
+}
+
+export default function AnimatedMarkdown({ text, style, motion }: { text: string; style: TextRevealStyle; motion: MotionLevel }) {
+  const previousText = useRef('');
+  const rehypePlugins = useMemo<PluggableList>(() => [makeRevealPlugin(previousText)], []);
+  const components = useMemo<Components>(() => ({
+    strong: ({ children }: { children?: React.ReactNode }) => <strong className="font-semibold">{children}</strong>,
+    ul: ({ children }: { children?: React.ReactNode }) => <ul className="list-disc pl-4 my-2 space-y-1">{children}</ul>,
+    li: ({ children }: { children?: React.ReactNode }) => <li className="pl-0.5">{children}</li>,
+    p: ({ children }: { children?: React.ReactNode }) => <p className="my-2 first:mt-0 last:mb-0">{children}</p>,
+    ol: ({ children }: { children?: React.ReactNode }) => <ol className="list-decimal pl-4 my-2 space-y-1">{children}</ol>,
+    span: ({ children, className, node: _node, ...props }) => {
+      if (className?.split(' ').includes('text-reveal-new')) {
+        if (style === 'scramble' && typeof children === 'string') return <ScrambledText text={children} motion={motion} />;
+        if (style === 'slide') return <span className="text-reveal-clip"><span {...props} className="text-reveal-new text-reveal-slide">{children}</span></span>;
+        return <span {...props} className={`text-reveal-new text-reveal-${style}`}>{children}</span>;
+      }
+      return <span {...props} className={className}>{children}</span>;
+    },
+  }), [style, motion]);
+
+  return <ReactMarkdown skipHtml rehypePlugins={rehypePlugins} components={components}>{text}</ReactMarkdown>;
+}

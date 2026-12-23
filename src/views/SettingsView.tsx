@@ -1,0 +1,206 @@
+import { useEffect, useRef, useState } from 'react';
+import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
+import { BookOpen, Check, Database, Download, Eye, EyeOff, Languages, MessageSquareText, PanelLeftClose, PanelLeftOpen, RotateCcw, Settings2, SlidersHorizontal, Sparkles, X } from 'lucide-react';
+import { API_PRESETS, DEFAULT_SYSTEM_PROMPT, LANGUAGE_OPTIONS, type ApiMode, type DictionaryAiMode, type DictionaryDifficulty, type MotionLevel, type TranslationConfig } from '../types';
+import { Button } from '@/components/ui/button';
+import { Card, CardContent, CardHeader } from '@/components/ui/card';
+import { Input } from '@/components/ui/input';
+import { Select } from '@/components/ui/select';
+import { Separator } from '@/components/ui/separator';
+import { Switch } from '@/components/ui/switch';
+import { ScrambledText } from '@/components/AnimatedMarkdown';
+import DictionaryTranslation from '@/components/DictionaryTranslation';
+
+interface SettingsViewProps {
+  config: TranslationConfig;
+  savedDictionaryDifficulty: TranslationConfig['dictionaryDifficulty'];
+  onResetDraft: () => void;
+  onChange: (config: TranslationConfig) => void;
+  onSave: () => void;
+  saved: boolean;
+  notice: string;
+  ready: boolean;
+  models: string[];
+  onModelsChange: (models: string[]) => void;
+  fetchingModels: boolean;
+  onFetchModels: () => void;
+}
+
+type SettingsCategory = 'dictionary' | 'service' | 'prompt' | 'general' | 'appearance';
+type DictionaryStatus = { available: boolean; path: string; message: string; cacheAvailable: boolean };
+type DictionaryDownloadProgress = { requestId: number; stage: string; downloadedBytes: number; totalBytes?: number; percent: number; message: string };
+
+const SIDEBAR_STORAGE_KEY = 'minitrans-settings-sidebar-collapsed';
+
+function readSidebarCollapsed() {
+  try { return window.localStorage.getItem(SIDEBAR_STORAGE_KEY) === 'true'; }
+  catch { return false; }
+}
+
+function formatBytes(value: number) {
+  if (value <= 0) return '0 MB';
+  return `${(value / 1024 / 1024).toFixed(1)} MB`;
+}
+
+const CATEGORIES = [
+  { id: 'dictionary', label: '词典翻译', icon: BookOpen },
+  { id: 'service', label: '翻译服务', icon: Languages },
+  { id: 'prompt', label: '提示词', icon: MessageSquareText },
+  { id: 'general', label: '常规偏好', icon: SlidersHorizontal },
+  { id: 'appearance', label: '外观与动效', icon: Sparkles },
+] as const;
+
+export default function SettingsView({ config, savedDictionaryDifficulty, onResetDraft, onChange, onSave, saved, notice, ready, models, onModelsChange, fetchingModels, onFetchModels }: SettingsViewProps) {
+  const [category, setCategory] = useState<SettingsCategory>('dictionary');
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(readSidebarCollapsed);
+  const [apiKeyVisible, setApiKeyVisible] = useState(false);
+  const [youdaoSecretVisible, setYoudaoSecretVisible] = useState(false);
+  const [previewEpoch, setPreviewEpoch] = useState(0);
+  const [dictionaryStatus, setDictionaryStatus] = useState<DictionaryStatus | null>(null);
+  const [databasePath, setDatabasePath] = useState('');
+  const [dictionaryBusy, setDictionaryBusy] = useState(false);
+  const [dictionaryError, setDictionaryError] = useState('');
+  const [downloadProgress, setDownloadProgress] = useState<DictionaryDownloadProgress | null>(null);
+  const downloadRequestId = useRef(0);
+  useEffect(() => {
+    const unlisten = listen<string>('minitrans://navigate-to', ({ payload }) => {
+      if (payload === 'dictionary') handleCategoryChange('dictionary');
+    });
+    return () => { void unlisten.then((off) => off()); };
+  }, [category, onResetDraft]);
+  useEffect(() => {
+    try { window.localStorage.setItem(SIDEBAR_STORAGE_KEY, String(sidebarCollapsed)); }
+    catch { /* The layout remains usable when WebView storage is disabled. */ }
+  }, [sidebarCollapsed]);
+  const handleCategoryChange = (nextCategory: SettingsCategory) => {
+    if (nextCategory === category) return;
+    onResetDraft();
+    setCategory(nextCategory);
+  };
+  useEffect(() => {
+    let disposed = false;
+    void invoke<DictionaryStatus>('dictionary_status').then((status) => { if (!disposed) setDictionaryStatus(status); }).catch((reason) => { if (!disposed) setDictionaryError(`读取词库状态失败：${String(reason)}`); });
+    const unlisten = listen<DictionaryDownloadProgress>('dictionary://download-progress', ({ payload }) => {
+      if (payload.requestId === downloadRequestId.current) setDownloadProgress(payload);
+    });
+    const unlistenStatus = listen<DictionaryStatus>('dictionary://status', ({ payload }) => {
+      if (!disposed) setDictionaryStatus(payload);
+    });
+    return () => { disposed = true; void unlisten.then((off) => off()); void unlistenStatus.then((off) => off()); };
+  }, []);
+  const update = <K extends keyof TranslationConfig>(key: K, value: TranslationConfig[K]) => onChange({ ...config, [key]: value });
+  const preset = API_PRESETS[config.apiMode];
+  const preview = config.apiHost.trim().replace(/\/+$/, '') + config.apiPath.trim().split('{model}').join(config.model.trim().replace(/^models\//, '') || '{model}');
+  const activeCategory = CATEGORIES.find((item) => item.id === category)!;
+  const dictionaryInitializing = dictionaryStatus?.message.startsWith('正在初始化本地词库') ?? false;
+
+  const downloadDictionary = async () => {
+    const requestId = (downloadRequestId.current + 1) >>> 0 || 1;
+    downloadRequestId.current = requestId;
+    setDictionaryBusy(true);
+    setDictionaryError('');
+    setDownloadProgress({ requestId, stage: 'starting', downloadedBytes: 0, percent: 0, message: '正在连接 ECDICT 下载源…' });
+    try {
+      const status = await invoke<DictionaryStatus>('download_import_dictionary', { requestId });
+      setDictionaryStatus(status);
+    } catch (reason) {
+      setDictionaryError(`下载或导入失败：${String(reason)} 请检查网络，或使用下方的本地文件导入。`);
+    } finally {
+      if (downloadRequestId.current === requestId) setDictionaryBusy(false);
+    }
+  };
+  const cancelDictionaryDownload = async () => {
+    const requestId = downloadRequestId.current;
+    try { await invoke('cancel_dictionary_download', { requestId }); }
+    catch (reason) { setDictionaryError(`取消下载失败：${String(reason)}`); }
+  };
+  const importDictionary = async () => {
+    if (!databasePath.trim()) return;
+    setDictionaryBusy(true);
+    setDictionaryError('');
+    try {
+      const status = await invoke<DictionaryStatus>('import_dictionary_db', { path: databasePath.trim() });
+      setDictionaryStatus(status);
+      setDatabasePath('');
+    } catch (reason) {
+      setDictionaryError(`导入失败：${String(reason)} 请确认文件是有效的 ECDICT .db 数据库。`);
+    } finally { setDictionaryBusy(false); }
+  };
+
+  const toggleSidebar = () => setSidebarCollapsed((collapsed) => !collapsed);
+
+  return <main className={`settings-window mac-settings-window settings-layout ${sidebarCollapsed ? 'settings-sidebar-collapsed' : ''}`}>
+    <aside className="settings-sidebar" aria-label="设置分类">
+      <div className="settings-sidebar-brand"><span><Settings2 size={20} /></span><strong>MiniTrans 设置</strong><button type="button" className="sidebar-toggle-button" aria-label="收起侧边栏" title="收起侧边栏" onClick={toggleSidebar}><PanelLeftClose size={18} /></button></div>
+      <nav className="settings-nav" aria-label="设置页面">
+        {CATEGORIES.map(({ id, label, icon: Icon }) => <button key={id} type="button" className={`settings-nav-item ${category === id ? 'active' : ''}`} aria-current={category === id ? 'page' : undefined} onClick={() => handleCategoryChange(id)}><Icon size={19} /><span>{label}</span></button>)}
+      </nav>
+    </aside>
+
+    <section className="settings-workspace">
+      <div className="settings-body mac-settings-body settings-content-scroll">
+        <div className={`dictionary-panel ${category === 'dictionary' ? 'active' : 'inactive'}`} aria-hidden={category !== 'dictionary'}><DictionaryTranslation aiMode={config.dictionaryAiMode} difficulty={savedDictionaryDifficulty} motionLevel={config.motionLevel} loadingStyle={config.loadingStyle} textRevealStyle={config.textRevealStyle} model={config.model} onToggleSidebar={toggleSidebar} sidebarCollapsed={sidebarCollapsed} isActive={category === 'dictionary'} /></div>
+
+        <div key={category} className={`settings-category-stage ${category === 'dictionary' ? 'settings-category-stage-hidden' : ''}`}>
+        {category !== 'dictionary' && <div className="settings-heading mac-settings-heading settings-category-heading">{sidebarCollapsed && <button type="button" className="sidebar-toggle-button sidebar-toggle-floating" aria-label="展开侧边栏" title="展开侧边栏" onClick={toggleSidebar}><PanelLeftOpen size={18} /></button>}<div className="settings-icon"><activeCategory.icon size={19} /></div><div><h1>{activeCategory.label}</h1><p>{category === 'service' ? '选择翻译接口并配置连接信息' : category === 'prompt' ? '自定义翻译与词典回复方式' : category === 'general' ? '调整划词翻译的常规行为' : '选择界面动效及译文出现方式'}</p></div></div>}
+
+        {category === 'service' && <Card className="settings-section mac-settings-card shadcn-settings-card settings-category-card" aria-label="翻译服务配置">
+          <CardHeader>接口配置</CardHeader>
+          <CardContent>
+            <div className="mac-setting-row"><label htmlFor="api-mode">API 模式</label><Select id="api-mode" value={config.apiMode} onChange={(event) => {
+              const apiMode = event.target.value as ApiMode;
+              const next = API_PRESETS[apiMode];
+              const profiles = { ...config.apiProfiles, [config.apiMode]: { apiHost: config.apiHost, apiPath: config.apiPath, apiKey: config.apiKey, youdaoAppKey: config.youdaoAppKey, youdaoSecret: config.youdaoSecret, model: config.model, models } };
+              const restored = profiles[apiMode];
+              onChange({ ...config, apiProfiles: profiles, apiMode, apiHost: restored?.apiHost ?? next.host, apiPath: restored?.apiPath ?? next.path, model: restored?.model ?? next.model, apiKey: restored?.apiKey ?? '', youdaoAppKey: restored?.youdaoAppKey ?? '', youdaoSecret: restored?.youdaoSecret ?? '' });
+              onModelsChange(restored?.models ?? []);
+            }}>{Object.entries(API_PRESETS).map(([mode, entry]) => <option key={mode} value={mode}>{entry.label}</option>)}</Select></div>
+            {config.apiMode === 'youdao' ? <>
+              <div className="mac-setting-row"><label htmlFor="youdao-app-key">有道应用 ID</label><Input id="youdao-app-key" autoComplete="off" value={config.youdaoAppKey} onChange={(event) => update('youdaoAppKey', event.target.value)} placeholder="有道智云应用 ID" /></div>
+              <div className="mac-setting-row"><label htmlFor="youdao-secret">有道应用密钥</label><div className="secret-input-wrap"><Input id="youdao-secret" className="secret-input" type={youdaoSecretVisible ? 'text' : 'password'} autoComplete="off" value={config.youdaoSecret} onChange={(event) => update('youdaoSecret', event.target.value)} placeholder="有道智云应用密钥" /><button type="button" className="secret-toggle" aria-label={youdaoSecretVisible ? '隐藏有道应用密钥' : '显示有道应用密钥'} title={youdaoSecretVisible ? '隐藏密钥' : '显示密钥'} onClick={() => setYoudaoSecretVisible((visible) => !visible)}>{youdaoSecretVisible ? <EyeOff size={16} /> : <Eye size={16} />}</button></div></div>
+            </> : <div className="mac-setting-row"><label htmlFor="key">API 密钥</label><div className="secret-input-wrap"><Input id="key" className="secret-input" type={apiKeyVisible ? 'text' : 'password'} autoComplete="off" value={config.apiKey} onChange={(event) => update('apiKey', event.target.value)} placeholder="输入所选服务的密钥" /><button type="button" className="secret-toggle" aria-label={apiKeyVisible ? '隐藏 API 密钥' : '显示 API 密钥'} title={apiKeyVisible ? '隐藏密钥' : '显示密钥'} onClick={() => setApiKeyVisible((visible) => !visible)}>{apiKeyVisible ? <EyeOff size={16} /> : <Eye size={16} />}</button></div></div>}
+            <Separator className="api-key-separator mx-4 !w-[calc(100%-2rem)]" />
+            <div className="mac-setting-row"><label htmlFor="api-host">API 主机</label><Input id="api-host" spellCheck={false} value={config.apiHost} onChange={(event) => update('apiHost', event.target.value)} placeholder={preset.host} /></div>
+            <div className="mac-setting-row mac-setting-row-path"><label htmlFor="api-path">API 路径</label><div className="api-path"><Input id="api-path" spellCheck={false} value={config.apiPath} onChange={(event) => update('apiPath', event.target.value)} placeholder={preset.path} aria-describedby="api-preview" /><small id="api-preview">预览：{preview || '—'}</small></div></div>
+            <div className="mac-setting-row"><label htmlFor="model">模型名称</label><div className="model-picker"><Select id="model" containerClassName="model-list-select-wrap" className="model-list-select" value={models.indexOf(config.model) >= 0 ? config.model : '__custom__'} onChange={(event) => { if (event.target.value !== '__custom__') update('model', event.target.value); }}><option value="__custom__">选择模型</option>{models.map((model) => <option value={model} key={model}>{model}</option>)}</Select><Input aria-label="手动输入模型名称" spellCheck={false} value={config.model} onChange={(event) => update('model', event.target.value)} placeholder={preset.model} /><Button type="button" variant="secondary" className="model-fetch" disabled={!ready || fetchingModels} onClick={onFetchModels}>{fetchingModels ? '获取中…' : '↻ 获取'}</Button></div></div>
+            <div className="preference-row mac-preference-row reasoning-setting-row"><div><strong>思考模式（深度推理）</strong><small>关闭可加快翻译与查词响应并节省 Token；仅对支持该参数的模型生效。</small></div><Switch className="mac-switch" checked={config.reasoningEnabled} onCheckedChange={(checked) => update('reasoningEnabled', checked)} /></div>
+            <div className="mac-helper-text">切换模式会填入对应默认值并清空待保存的密钥。保存前请核对地址。</div>
+          </CardContent>
+        </Card>}
+
+        {category === 'prompt' && <Card className="settings-section mac-settings-card shadcn-settings-card system-prompt-card settings-category-card"><CardHeader className="system-prompt-header"><span>System Prompt（系统提示词）</span><Button type="button" variant="ghost" size="sm" className="restore-prompt-button" onClick={() => update('systemPrompt', DEFAULT_SYSTEM_PROMPT)}><RotateCcw size={13} />恢复默认</Button></CardHeader><CardContent><div className="system-prompt-body"><textarea aria-label="System Prompt 系统提示词" className="system-prompt-textarea" value={config.systemPrompt} onChange={(event) => update('systemPrompt', event.target.value)} placeholder="支持使用 {target_lang} 占位符代表目标语言，留空则使用默认提示词" /><small>支持使用 {'{target_lang}'} 占位符代表目标语言</small></div></CardContent></Card>}
+
+        {category === 'general' && <>
+          <Card className="settings-section mac-settings-card shadcn-settings-card settings-category-card" aria-label="常规偏好"><CardContent>
+          <div className="preference-row mac-preference-row"><div><strong>显示划词工具条</strong><small>选择文本后显示快捷翻译按钮</small></div><Switch className="mac-switch" checked={config.showSelectionToolbar} onCheckedChange={(checked) => update('showSelectionToolbar', checked)} /></div>
+          <Separator className="mx-4 !w-[calc(100%-2rem)]" />
+          <div className="preference-row mac-preference-row"><label htmlFor="target-language">默认目标语言</label><Select id="target-language" containerClassName="settings-select-wrap target-language-select-wrap" className="target-language-select" value={config.targetLanguage} onChange={(event) => update('targetLanguage', event.target.value)}>{LANGUAGE_OPTIONS.filter((item) => item.value !== 'auto').map((item) => <option key={item.value} value={item.label}>{item.label}</option>)}</Select></div>
+          <div className="preference-row mac-preference-row dictionary-ai-mode-row"><div><strong>AI 词典讲解</strong><small>本地词条命中后的讲解方式</small></div><div className="motion-segmented" role="group" aria-label="AI 词典讲解方式">{([{ value: 'auto', label: '自动讲解' }, { value: 'manual', label: '手动触发' }] as const).map((option) => <button key={option.value} type="button" aria-pressed={config.dictionaryAiMode === option.value} className={config.dictionaryAiMode === option.value ? 'selected' : ''} onClick={() => update('dictionaryAiMode', option.value as DictionaryAiMode)}>{option.label}</button>)}</div></div>
+          <div className="preference-row mac-preference-row dictionary-difficulty-row"><div><strong>词典讲解模式</strong><small>调整词典讲解与翻译的难度侧重</small></div><Select id="dictionary-difficulty" containerClassName="settings-select-wrap dictionary-difficulty-select-wrap" value={config.dictionaryDifficulty} onChange={(event) => update('dictionaryDifficulty', event.target.value as DictionaryDifficulty)}><option value="normal">普通模式</option><option value="elementary">小学</option><option value="middle">初中</option><option value="high">高中</option><option value="university">大学</option></Select></div>
+          </CardContent></Card>
+          <section className="local-dictionary-card settings-category-card local-dictionary-settings-card" aria-label="本地词库管理">
+            <div className="local-dictionary-heading"><div className="local-dictionary-icon"><Database size={17} /></div><div><strong>本地词库（ECDICT）</strong><small>{dictionaryStatus?.available ? '本地查询已启用' : dictionaryStatus?.message ?? '正在检查词库状态…'}</small></div><span className={`local-dictionary-badge ${dictionaryStatus?.available ? 'ready' : ''}`}>{dictionaryStatus?.available ? '已导入' : dictionaryInitializing ? '初始化中' : '未导入'}</span></div>
+            <div className="local-dictionary-meta"><span>AI 缓存</span><span>{dictionaryStatus?.cacheAvailable ? '可用' : '暂不可用'}</span></div>
+            {dictionaryStatus?.path && <small className="local-dictionary-path" title={dictionaryStatus.path}>{dictionaryStatus.path}</small>}
+            <Button type="button" variant={dictionaryStatus?.available ? 'secondary' : 'default'} className={`local-dictionary-download ${dictionaryStatus?.available ? 'local-dictionary-download-secondary' : ''}`} disabled={dictionaryBusy || dictionaryInitializing} onClick={() => void downloadDictionary()}><Download size={15} />{dictionaryBusy && downloadProgress?.stage !== 'idle' ? '下载 / 导入处理中…' : dictionaryStatus?.available ? '更新 / 重新下载 ECDICT（约 207 MB）' : '下载并导入 ECDICT（约 207 MB）'}</Button>
+            {downloadProgress && <div className="dictionary-download-progress" role="status"><div className="dictionary-progress-copy"><span>{downloadProgress.message}</span>{dictionaryBusy && <Button type="button" variant="ghost" size="sm" className="dictionary-cancel-button" onClick={() => void cancelDictionaryDownload()}><X size={14} />取消</Button>}</div><div className="dictionary-progress-track"><span style={{ width: `${Math.max(0, Math.min(100, downloadProgress.percent))}%` }} /></div><small>{downloadProgress.percent}%{downloadProgress.stage === 'downloading' && ` · ${formatBytes(downloadProgress.downloadedBytes)} / ${downloadProgress.totalBytes ? formatBytes(downloadProgress.totalBytes) : '计算中'}`}</small></div>}
+            {dictionaryError && <p className="local-dictionary-error" role="alert">{dictionaryError}</p>}
+            <div className="local-dictionary-manual"><label htmlFor="ecdict-manual-path">手动导入数据库</label><div><Input id="ecdict-manual-path" spellCheck={false} value={databasePath} onChange={(event) => setDatabasePath(event.target.value)} placeholder="粘贴 ecdict.db 完整路径" /><Button type="button" variant="secondary" disabled={!databasePath.trim() || dictionaryBusy || dictionaryInitializing} onClick={() => void importDictionary()}>{dictionaryBusy ? '处理中…' : '导入词库'}</Button></div></div>
+          </section>
+        </>}
+
+        {category === 'appearance' && <Card className="settings-section mac-settings-card shadcn-settings-card settings-category-card" aria-label="外观与动效"><CardContent>
+          <div className="preference-row mac-preference-row motion-level-row"><div><strong>动效强度</strong></div><div className="motion-segmented" role="group" aria-label="动效强度">{([{ value: 'off', label: '关闭' }, { value: 'low', label: '弱' }, { value: 'medium', label: '标准' }, { value: 'high', label: '强' }] as const).map((option) => <button key={option.value} type="button" aria-pressed={config.motionLevel === option.value} className={config.motionLevel === option.value ? 'selected' : ''} onClick={() => update('motionLevel', option.value as MotionLevel)}>{option.label}</button>)}</div></div>
+          <div className="preference-row mac-preference-row"><label htmlFor="reading-font-family">字体</label><Select id="reading-font-family" containerClassName="settings-select-wrap reading-font-select-wrap" value={config.fontFamily} onChange={(event) => update('fontFamily', event.target.value as TranslationConfig['fontFamily'])}><option value="harmony">鸿蒙字体</option><option value="system">系统默认</option><option value="yahei">微软雅黑</option><option value="pingfang">苹方 / 思源黑体</option><option value="serif">衬线体</option><option value="mono">等宽字体</option></Select></div>
+          <div className="preference-row mac-preference-row"><label htmlFor="reading-font-size">字号</label><Select id="reading-font-size" containerClassName="settings-select-wrap reading-size-select-wrap" value={String(config.fontSize)} onChange={(event) => update('fontSize', Number(event.target.value) as TranslationConfig['fontSize'])}>{[14, 15, 16, 18, 20].map((size) => <option key={size} value={size}>{size}px</option>)}</Select></div>
+          <div className="preference-row mac-preference-row"><label htmlFor="text-reveal-style">译文动效</label><div className="text-reveal-control"><button type="button" className="reveal-preview-button" title="重播译文动效预览" aria-label="重播译文动效预览" onClick={() => setPreviewEpoch((epoch) => epoch + 1)}><span key={previewEpoch} className={`reveal-preview reveal-preview-${config.textRevealStyle}`}>{config.textRevealStyle === 'scramble' ? <ScrambledText text="译文预览" motion={config.motionLevel} /> : '译文预览'}</span></button><Select id="text-reveal-style" containerClassName="settings-select-wrap text-reveal-select-wrap" className="text-reveal-select" value={config.textRevealStyle} onChange={(event) => update('textRevealStyle', event.target.value as TranslationConfig['textRevealStyle'])}><option value="blur">墨水对焦</option><option value="scramble">乱码解码</option><option value="wipe">光斑揭开</option><option value="slide">字幕上推</option><option value="pop">气泡微弹</option></Select></div></div>
+          <div className="preference-row mac-preference-row"><label htmlFor="loading-style">加载动画</label><Select id="loading-style" containerClassName="settings-select-wrap loading-style-select-wrap" className="loading-style-select" value={config.loadingStyle} onChange={(event) => update('loadingStyle', event.target.value as TranslationConfig['loadingStyle'])}><option value="decode">字符解码</option><option value="glide">跨语滑翔</option><option value="shimmer">扫光骨架</option><option value="dots">灵动气泡</option></Select></div>
+        </CardContent></Card>}
+        </div>
+      </div>
+
+      {category !== 'dictionary' && <footer className="settings-footer mac-settings-footer settings-side-footer"><span key={`${notice}-${saved}-${ready}`} className="settings-status settings-feedback-enter" role="status">{notice || (ready ? '设置仅保存在本机' : '正在读取设置…')}</span><Button className="save-button mac-save-button" disabled={!ready} onClick={onSave}>{saved ? <><Check size={15} />已保存</> : '保存设置'}</Button></footer>}
+    </section>
+  </main>;
+}

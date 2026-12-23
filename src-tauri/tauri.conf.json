@@ -1,0 +1,70 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "MiniTrans",
+  "version": "0.1.0",
+  "identifier": "com.minitrans.desktop",
+  "build": {
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "translator",
+        "create": false,
+        "title": "MiniTrans 翻译",
+        "width": 384,
+        "height": 240,
+        "visible": false,
+        "decorations": false,
+        "transparent": false,
+        "shadow": false,
+        "alwaysOnTop": false,
+        "skipTaskbar": true,
+        "resizable": true
+      },
+      {
+        "label": "toolbar",
+        "create": false,
+        "title": "MiniTrans 工具条",
+        "url": "index.html",
+        "width": 124,
+        "height": 52,
+        "visible": false,
+        "decorations": false,
+        "transparent": true,
+        "shadow": false,
+        "alwaysOnTop": true,
+        "focus": false,
+        "focusable": false,
+        "skipTaskbar": true,
+        "resizable": false
+      },
+      {
+        "label": "settings",
+        "create": false,
+        "title": "MiniTrans 设置",
+        "url": "index.html",
+        "width": 800,
+        "height": 600,
+        "minWidth": 760,
+        "minHeight": 560,
+        "visible": false,
+        "decorations": true,
+        "transparent": false,
+        "shadow": false,
+        "alwaysOnTop": false,
+        "skipTaskbar": false,
+        "resizable": true
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; connect-src 'self' ipc: http://ipc.localhost; img-src 'self' asset: http://asset.localhost data:; style-src 'self' 'unsafe-inline'; script-src 'self'",
+      "capabilities": ["default"]
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "icon": ["icons/icon.ico"]
+  }
+}
