@@ -884,6 +884,7 @@ html[data-view="settings"] .settings-content-scroll:has(.dictionary-panel.active
 .dictionary-correction-row { display: grid; grid-template-columns: 58px minmax(0,1fr) auto; align-items: start; column-gap: 10px; color: #424852; font-size: 12px; line-height: 1.6; }
 .dictionary-correction-row > span { color: #858b95; }
 .dictionary-correction-row > p { min-width: 0; margin: 0; overflow-wrap: anywhere; }
+.dictionary-correction-actions { display: flex; flex: 0 0 auto; align-items: center; gap: 4px; }
 .dictionary-correction-mark { padding: 0 2px; border-radius: 3px; background: #fff0d9; color: #8a4b08; }
 .dictionary-correction-copy { width: 27px !important; height: 27px !important; }
 .dictionary-read-aloud, .dictionary-word-read-aloud { width: 27px !important; height: 27px !important; flex: 0 0 27px; color: #718096 !important; }
@@ -2566,3 +2567,24 @@ html[data-view="translator"] .lookup-cache-status.is-online { padding-left: 2px;
 .motion-setting-label label { display: block; padding: 0 !important; }
 .motion-setting-label small { display: block; margin-top: 3px; color: #86868b; font-size: 11px; line-height: 1.3; }
 html[data-view="settings"] .mac-preference-row > .motion-setting-label { white-space: normal !important; }
+
+/* Match the sentence composer speaker control to the adjacent source actions. */
+html[data-view="settings"] .dictionary-search-stage .dictionary-source-actions > .read-aloud-control {
+  display: inline-flex !important;
+  width: 30px !important;
+  height: 30px !important;
+  flex: 0 0 30px !important;
+  align-items: center !important;
+  justify-content: center !important;
+}
+html[data-view="settings"] .dictionary-search-stage .dictionary-source-actions .dictionary-search-read-aloud {
+  width: 30px !important;
+  height: 30px !important;
+  flex: 0 0 30px !important;
+  border-radius: 10px !important;
+  color: #7b8492 !important;
+}
+html[data-view="settings"] .dictionary-search-stage .dictionary-source-actions .dictionary-search-read-aloud:hover:not(:disabled) {
+  background: #f1f5f9 !important;
+  color: #334155 !important;
+}
