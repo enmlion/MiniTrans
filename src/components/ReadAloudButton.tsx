@@ -223,7 +223,7 @@ export default function ReadAloudButton({ text, settings, className, useDraftCon
   };
 
   return <span className="read-aloud-control">
-    <Button type="button" variant={buttonLabel ? 'secondary' : 'ghost'} size={buttonLabel ? 'sm' : 'icon'} className={className} title={playing ? '停止朗读' : buttonLabel ? '试听朗读' : '朗读'} aria-label={playing ? '停止朗读' : buttonLabel ? '试听朗读' : '朗读'} disabled={!text.trim()} onClick={() => void onClick()} onMouseEnter={handleMouseEnter} onMouseLeave={handleMouseLeave}><Volume2 size={15} />{buttonLabel && <span>{playing ? '正在试听' : buttonLabel}</span>}</Button>
+    <Button type="button" variant={buttonLabel ? 'secondary' : 'ghost'} size={buttonLabel ? 'sm' : 'icon'} className={`${className ?? ''}${playing ? ' is-playing' : ''}`} title={playing ? '停止朗读' : buttonLabel ? '试听朗读' : '朗读'} aria-label={playing ? '停止朗读' : buttonLabel ? '试听朗读' : '朗读'} disabled={!text.trim()} onClick={() => void onClick()} onMouseEnter={handleMouseEnter} onMouseLeave={handleMouseLeave}><Volume2 size={15} />{buttonLabel && <span>{playing ? '正在试听' : buttonLabel}</span>}</Button>
     {showInlineError && errorMessage && <small className="read-aloud-error" role="status">{errorMessage}</small>}
   </span>;
 }

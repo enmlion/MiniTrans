@@ -387,7 +387,7 @@ export default function DictionaryTranslation({ aiMode, difficulty, motionLevel,
     const textarea = textareaRef.current;
     if (!textarea) return;
     textarea.style.height = 'auto';
-    const maxHeight = hasSearched ? (composerMode === 'sentence' ? 200 : 88) : 180;
+    const maxHeight = composerMode === 'sentence' ? 200 : hasSearched ? 88 : 180;
     const minHeight = hasSearched ? (composerMode === 'sentence' ? 44 : 36) : 30;
     textarea.style.height = `${Math.max(minHeight, Math.min(textarea.scrollHeight, maxHeight))}px`;
     textarea.style.overflowY = textarea.scrollHeight > maxHeight ? 'auto' : 'hidden';

@@ -234,10 +234,6 @@ html[data-view="translator"] .lookup-content { display: flex !important; flex: 1
 html[data-view="translator"] .lookup-result-scroll { flex: 0 0 auto !important; width: 100% !important; min-height: 0 !important; overflow: hidden !important; }
 html[data-view="translator"] .lookup-result-scroll[data-overflow="true"] { flex: 1 1 auto !important; overflow-y: auto !important; }
 html[data-view="translator"] .lookup-result-content { display: flow-root; width: 100%; min-height: 0; color: #1d1d1f; font-size: 14px; line-height: 1.6; white-space: normal; overflow-wrap: anywhere; }
-html[data-view="translator"] .lookup-footer { justify-content: flex-start !important; min-height: 40px !important; }
-html[data-view="translator"] .lookup-footer > span { display: none !important; }
-html[data-view="translator"] .lookup-footer > div { justify-content: flex-start !important; width: 100% !important; }
-html[data-view="translator"] .lookup-footer > div button:nth-child(1) { display: none !important; }
 
 /* Keep the selection pill and translation card in the same visual system. */
 html[data-view="toolbar"],
@@ -2567,6 +2563,8 @@ html[data-view="translator"] .lookup-cache-status {
 }
 html[data-view="translator"] .lookup-cache-status.is-cached { border: 1px solid #cfe6ff; background: #eef7ff; color: #2563a6; }
 html[data-view="translator"] .lookup-cache-status.is-online { padding-left: 2px; color: #596575; }
+html[data-view="translator"] .lookup-footer .lookup-footer-read-aloud.is-playing { background: #eaf3ff !important; color: #007aff !important; }
+html[data-view="translator"] .lookup-footer .read-aloud-control > .read-aloud-error { top: auto; right: 0; bottom: calc(100% + 4px); left: auto; z-index: 30; }
 .motion-setting-label { min-width: 0; }
 .motion-setting-label label { display: block; padding: 0 !important; }
 .motion-setting-label small { display: block; margin-top: 3px; color: #86868b; font-size: 11px; line-height: 1.3; }
@@ -2591,4 +2589,26 @@ html[data-view="settings"] .dictionary-search-stage .dictionary-source-actions .
 html[data-view="settings"] .dictionary-search-stage .dictionary-source-actions .dictionary-search-read-aloud:hover:not(:disabled) {
   background: #f1f5f9 !important;
   color: #334155 !important;
+}
+
+/* Keep long text scrolling inside the textarea in the initial composer state. */
+html[data-view="settings"] .dictionary-search-stage.is-idle > .dictionary-search-card.composer-mode-sentence .dictionary-textarea-row > textarea {
+  box-sizing: border-box !important;
+  max-height: 200px !important;
+  padding-right: 8px !important;
+  resize: none !important;
+  overflow-x: hidden !important;
+  overflow-y: hidden;
+  scrollbar-width: thin;
+  scrollbar-color: #cbd5e1 transparent;
+}
+html[data-view="settings"] .dictionary-search-stage.is-idle > .dictionary-search-card.composer-mode-sentence .dictionary-textarea-row > textarea::-webkit-scrollbar {
+  width: 6px;
+}
+html[data-view="settings"] .dictionary-search-stage.is-idle > .dictionary-search-card.composer-mode-sentence .dictionary-textarea-row > textarea::-webkit-scrollbar-track {
+  background: transparent;
+}
+html[data-view="settings"] .dictionary-search-stage.is-idle > .dictionary-search-card.composer-mode-sentence .dictionary-textarea-row > textarea::-webkit-scrollbar-thumb {
+  border-radius: 9999px;
+  background: #cbd5e1;
 }
