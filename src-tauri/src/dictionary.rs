@@ -1,5 +1,5 @@
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::{
     fs,
@@ -29,6 +29,30 @@ pub struct DictionaryStatus {
     pub path: String,
     pub message: String,
     pub cache_available: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct AiCacheRecord {
+    pub cache_key: String,
+    pub query: String,
+    pub response: String,
+    pub created_at: i64,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiCacheStats {
+    pub entries: u64,
+    pub estimated_bytes: u64,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiCacheImportStats {
+    pub inserted: u64,
+    pub updated: u64,
+    pub skipped: u64,
 }
 
 impl DictionaryState {
@@ -284,6 +308,168 @@ impl DictionaryState {
              ON CONFLICT(cache_key) DO UPDATE SET response=excluded.response, created_at=unixepoch()",
             params![cache_key, query, response],
         ).map(|_| ()).map_err(|error| format!("保存 AI 讲解缓存失败：{error}"))
+    }
+
+    pub fn ai_cache_stats(&self) -> Result<AiCacheStats, String> {
+        let connections = self
+            .connections
+            .lock()
+            .map_err(|_| "词典缓存暂不可用。".to_string())?;
+        let Some(cache) = connections.cache.as_ref() else {
+            return Err("AI 缓存数据库不可用。".into());
+        };
+        cache.query_row(
+            "SELECT COUNT(*), COALESCE(SUM(length(CAST(cache_key AS BLOB)) + length(CAST(query AS BLOB)) + length(CAST(response AS BLOB)) + 8), 0) FROM ai_explanations",
+            [],
+            |row| Ok(AiCacheStats { entries: row.get::<_, i64>(0)?.max(0) as u64, estimated_bytes: row.get::<_, i64>(1)?.max(0) as u64 }),
+        ).map_err(|error| format!("统计 AI 缓存失败：{error}"))
+    }
+
+    pub fn export_ai_cache(&self) -> Result<Vec<AiCacheRecord>, String> {
+        let connections = self
+            .connections
+            .lock()
+            .map_err(|_| "词典缓存暂不可用。".to_string())?;
+        let Some(cache) = connections.cache.as_ref() else {
+            return Err("AI 缓存数据库不可用。".into());
+        };
+        let mut statement = cache.prepare("SELECT cache_key, query, response, created_at FROM ai_explanations ORDER BY cache_key")
+            .map_err(|error| format!("准备 AI 缓存导出失败：{error}"))?;
+        let mapped = statement
+            .query_map([], |row| {
+                Ok(AiCacheRecord {
+                    cache_key: row.get(0)?,
+                    query: row.get(1)?,
+                    response: row.get(2)?,
+                    created_at: row.get(3)?,
+                })
+            })
+            .map_err(|error| format!("读取 AI 缓存导出失败：{error}"))?;
+        let records = mapped
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|error| format!("读取 AI 缓存记录失败：{error}"))?;
+        Ok(records)
+    }
+
+    pub fn import_ai_cache(&self, records: &[AiCacheRecord]) -> Result<AiCacheImportStats, String> {
+        if records.len() > 100_000 {
+            return Err("缓存文件超过 100,000 条记录限制。".into());
+        }
+        for record in records {
+            if record.cache_key.trim().is_empty()
+                || record.cache_key.len() > 1024
+                || !record
+                    .cache_key
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b':' | b'_' | b'-'))
+                || record.query.len() > 256 * 1024
+                || record.response.len() > 2 * 1024 * 1024
+                || record.created_at < 0
+                || record.query.trim().is_empty()
+                || record.response.trim().is_empty()
+            {
+                return Err("缓存文件包含无效或超大记录，未导入任何数据。".into());
+            }
+        }
+        let mut connections = self
+            .connections
+            .lock()
+            .map_err(|_| "词典缓存暂不可用。".to_string())?;
+        let Some(cache) = connections.cache.as_mut() else {
+            return Err("AI 缓存数据库不可用。".into());
+        };
+        let transaction = cache
+            .transaction()
+            .map_err(|error| format!("无法开始缓存导入事务：{error}"))?;
+        let mut stats = AiCacheImportStats {
+            inserted: 0,
+            updated: 0,
+            skipped: 0,
+        };
+        for record in records {
+            let existing = transaction
+                .query_row(
+                    "SELECT query, response, created_at FROM ai_explanations WHERE cache_key = ?1",
+                    [&record.cache_key],
+                    |row| {
+                        Ok((
+                            row.get::<_, String>(0)?,
+                            row.get::<_, String>(1)?,
+                            row.get::<_, i64>(2)?,
+                        ))
+                    },
+                )
+                .optional()
+                .map_err(|error| format!("检查已有缓存记录失败：{error}"))?;
+            match existing {
+                None => {
+                    transaction.execute("INSERT INTO ai_explanations(cache_key, query, response, created_at) VALUES (?1, ?2, ?3, ?4)",
+                        params![record.cache_key, record.query, record.response, record.created_at])
+                        .map_err(|error| format!("写入缓存记录失败：{error}"))?;
+                    stats.inserted += 1;
+                }
+                Some((query, response, _))
+                    if query == record.query && response == record.response =>
+                {
+                    stats.skipped += 1
+                }
+                Some((_, _, created_at)) if record.created_at > created_at => {
+                    transaction.execute("UPDATE ai_explanations SET query = ?2, response = ?3, created_at = ?4 WHERE cache_key = ?1",
+                        params![record.cache_key, record.query, record.response, record.created_at])
+                        .map_err(|error| format!("更新缓存记录失败：{error}"))?;
+                    stats.updated += 1;
+                }
+                Some(_) => stats.skipped += 1,
+            }
+        }
+        transaction
+            .commit()
+            .map_err(|error| format!("提交缓存导入事务失败：{error}"))?;
+        Ok(stats)
+    }
+
+    pub fn clear_ai_cache(&self) -> Result<(), String> {
+        let mut connections = self
+            .connections
+            .lock()
+            .map_err(|_| "词典缓存暂不可用。".to_string())?;
+        let Some(cache) = connections.cache.as_mut() else {
+            return Err("AI 缓存数据库不可用。".into());
+        };
+        let transaction = cache
+            .transaction()
+            .map_err(|error| format!("无法开始清空缓存事务：{error}"))?;
+        transaction
+            .execute("DELETE FROM ai_explanations", [])
+            .map_err(|error| format!("清空 AI 缓存失败：{error}"))?;
+        transaction
+            .commit()
+            .map_err(|error| format!("提交清空缓存事务失败：{error}"))
+    }
+
+    pub fn gk_words(&self) -> Result<Vec<String>, String> {
+        let connections = self
+            .connections
+            .lock()
+            .map_err(|_| "词典状态暂不可用。".to_string())?;
+        let Some(ecdict) = connections.ecdict.as_ref() else {
+            return Err("本地 ECDICT 尚未导入。".into());
+        };
+        let mut statement = ecdict.prepare("SELECT word FROM stardict WHERE lower(COALESCE(tag, '')) LIKE '%gk%' ORDER BY word COLLATE NOCASE")
+            .map_err(|error| format!("查询 ECDICT 高考标签失败：{error}"))?;
+        let words = statement
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(|error| format!("读取 ECDICT 高考词条失败：{error}"))?
+            .filter_map(Result::ok)
+            .map(|word| word.trim().to_string())
+            .filter(|word| {
+                !word.is_empty()
+                    && word
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphabetic() || matches!(byte, b'-' | b'\''))
+            })
+            .collect();
+        Ok(words)
     }
 }
 

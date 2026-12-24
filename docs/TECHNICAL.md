@@ -26,7 +26,7 @@ flowchart LR
 | `src/components/DictionaryTranslation.tsx` | 词典查询、单词与短语结果、中文和英文句子翻译、纠错以及句子快捷工具 |
 | `src/components/ReadAloudButton.tsx` | 系统语音与 TTS API 的统一朗读入口、停止、错误提示和悬停触发 |
 | `src/components/AnimatedMarkdown.tsx` | 译文 Markdown 展示与文字出现效果 |
-| `src/views/SettingsView.tsx` | API、词典、朗读、常规偏好和外观设置界面 |
+| `src/views/SettingsView.tsx` | API、词典、朗读、常规偏好、外观和缓存管理设置界面 |
 | `src/views/ToolbarView.tsx` | 划词后显示的轻量操作条，提供翻译、复制、展开到词典窗口 |
 | `src/styles.css` | 三类窗口的基础样式、布局、滚动、动画与窗口特定样式 |
 | `src/types.ts` | 前端共享配置类型、默认值、API 预设、窗口 label |
@@ -94,6 +94,7 @@ Tauri 配置中有三个窗口 label。窗口由 Rust 在启动阶段创建，�
 | --- | --- |
 | 配置与外观 | `get_config`、`get_reading_engine`、`save_config`、`set_motion_level`、`set_loading_style`、`set_text_reveal_style`、`set_reading_typography` |
 | 词典与下载 | `dictionary_status`、`import_dictionary_db`、`download_import_dictionary`、`cancel_dictionary_download`、`dictionary_lookup_local`、`dictionary_lookup`、`dictionary_explain`、`cancel_dictionary_explanation` |
+| 缓存管理 | `cache_management_stats`、`export_word_cache`、`import_word_cache`、`clear_word_cache`、`preview_word_list`、`preview_gk_word_list`、`start_cache_generation`、`cache_generation_status`、`cache_generation_control` |
 | 句子功能 | `translate_dictionary_text`、`cancel_dictionary_text_translation`、`check_english_expression`、`cancel_english_expression_check`、`run_sentence_tool`、`cancel_sentence_tool` |
 | TTS | `synthesize_speech` |
 | 划词与窗口 | `get_toolbar_selection`、`show_dictionary_with_selection`、`take_dictionary_selection`、`show_main_window`、`show_translation_window`、`hide_main_window`、`minimize_window`、`show_settings_window`、`hide_window`、`set_translation_pinned`、`resize_translation_window` |
@@ -163,6 +164,14 @@ SQLite 缓存文件名为 `minitrans-cache.sqlite`，创建在 Tauri `app_local_
 词典基本查询来自 ECDICT 数据库，不通过上述 AI 缓存保存。词典页句子译文另有前端内存缓存，按原文、方向、目标语言、风格和模型区分，最多保留 100 项，应用退出后不保留。
 
 TTS 音频缓存是独立的 MP3 文件，放在 Tauri `app_cache_dir()/tts/`。缓存摘要纳入文本、模型、音色、语速和 endpoint。它与 SQLite AI 缓存分开。
+
+### 缓存管理页
+
+设置侧栏的「缓存管理」页仅管理 `minitrans-cache.sqlite` 中的 `ai_explanations` 表。统计通过记录数和 key/query/response 的 UTF-8 字节长度估算，不代表 SQLite 页面或 WAL 文件的实际磁盘占用。清空操作只执行该表的 `DELETE`，不操作只读 ECDICT 文件，也不访问 TTS 文件目录。
+
+导出 JSON envelope 包含 `version`、`exported_at`、`type` 和 `items`。每个 item 只包含 `cache_key`、`query`、`response` 和 `created_at`。导入在 JSON 类型、版本、字段和尺寸校验后使用单一 SQLite 事务，以 `cache_key` 合并。内容一致的记录跳过，内容不同但导入时间较新的记录覆盖，其余记录跳过。导入文件不会应用到配置或 TTS 缓存。
+
+批量预生成可从 UTF-8 `.txt` 词表或 ECDICT `tag LIKE '%gk%'` 获取词条。前端展示预览和缓存命中数，Rust worker 以 1 至 5 个并发任务生成高中档词典讲解。缓存 key 与普通高中词典讲解相同，因此已有记录自动跳过，暂停或停止后重新载入相同词表即可续跑未缓存词。请求遇到 429 或超时/连接错误最多重试两次，并逐项报告失败。当前任务进度存于内存，应用退出后不持久化任务队列。
 
 ## 朗读与 TTS
 

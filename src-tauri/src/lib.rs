@@ -15,6 +15,7 @@ static PENDING_DICTIONARY_SELECTION: Mutex<Option<String>> = Mutex::new(None);
 use config::AppConfig;
 use futures_util::{SinkExt, StreamExt};
 use sha2::{Digest, Sha256};
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::{Emitter, Manager, State};
@@ -122,6 +123,82 @@ struct DictionaryDownloadFiles {
     archive: std::path::PathBuf,
     database: std::path::PathBuf,
 }
+
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WordCacheExport {
+    version: u32,
+    exported_at: String,
+    #[serde(rename = "type")]
+    export_type: String,
+    items: Vec<dictionary::AiCacheRecord>,
+}
+
+#[derive(Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CacheWordPreview {
+    words: Vec<String>,
+    duplicates: usize,
+    cached: usize,
+    pending: usize,
+}
+
+#[derive(Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CacheGenerationProgress {
+    task_id: u32,
+    state: String,
+    total: usize,
+    completed: usize,
+    skipped_cached: usize,
+    failed_words: Vec<String>,
+    current_words: Vec<String>,
+}
+
+struct CacheGenerationTask {
+    id: u32,
+    words: Vec<String>,
+    next: std::sync::atomic::AtomicUsize,
+    completed: std::sync::atomic::AtomicUsize,
+    skipped_cached: std::sync::atomic::AtomicUsize,
+    remaining_workers: std::sync::atomic::AtomicUsize,
+    paused: AtomicBool,
+    stopped: AtomicBool,
+    state: Mutex<String>,
+    failed_words: Mutex<Vec<String>>,
+    current_words: Mutex<Vec<String>>,
+}
+
+#[derive(Default)]
+struct CacheGenerationManager(Mutex<Option<Arc<CacheGenerationTask>>>);
+
+impl CacheGenerationTask {
+    fn progress(&self) -> CacheGenerationProgress {
+        CacheGenerationProgress {
+            task_id: self.id,
+            state: self
+                .state
+                .lock()
+                .map(|value| value.clone())
+                .unwrap_or_else(|_| "error".into()),
+            total: self.words.len(),
+            completed: self.completed.load(Ordering::Acquire),
+            skipped_cached: self.skipped_cached.load(Ordering::Acquire),
+            failed_words: self
+                .failed_words
+                .lock()
+                .map(|value| value.clone())
+                .unwrap_or_default(),
+            current_words: self
+                .current_words
+                .lock()
+                .map(|value| value.clone())
+                .unwrap_or_default(),
+        }
+    }
+}
+
+static CACHE_GENERATION_ID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
 
 impl Drop for DictionaryDownloadFiles {
     fn drop(&mut self) {
@@ -695,6 +772,459 @@ fn dictionary_status(
     state: State<'_, dictionary::DictionaryState>,
 ) -> dictionary::DictionaryStatus {
     state.status()
+}
+
+#[tauri::command]
+fn cache_management_stats(
+    dictionary: State<'_, dictionary::DictionaryState>,
+) -> Result<dictionary::AiCacheStats, String> {
+    dictionary.ai_cache_stats()
+}
+
+#[tauri::command]
+fn export_word_cache(
+    path: String,
+    dictionary: State<'_, dictionary::DictionaryState>,
+) -> Result<usize, String> {
+    let output = std::path::PathBuf::from(path.trim());
+    if !output
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("json"))
+    {
+        return Err("缓存导出文件必须使用 .json 扩展名。".into());
+    }
+    let items = dictionary.export_ai_cache()?;
+    let export = WordCacheExport {
+        version: 1,
+        exported_at: iso_utc_timestamp(),
+        export_type: "minitrans_word_cache".into(),
+        items,
+    };
+    let count = export.items.len();
+    let bytes = serde_json::to_vec_pretty(&export)
+        .map_err(|error| format!("生成缓存导出 JSON 失败：{error}"))?;
+    std::fs::write(&output, bytes).map_err(|error| format!("写入缓存导出文件失败：{error}"))?;
+    Ok(count)
+}
+
+#[tauri::command]
+fn import_word_cache(
+    path: String,
+    dictionary: State<'_, dictionary::DictionaryState>,
+) -> Result<dictionary::AiCacheImportStats, String> {
+    let input = std::path::PathBuf::from(path.trim());
+    if !input
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("json"))
+    {
+        return Err("缓存导入文件必须使用 .json 扩展名。".into());
+    }
+    let metadata =
+        std::fs::metadata(&input).map_err(|error| format!("读取缓存文件信息失败：{error}"))?;
+    if metadata.len() > 128 * 1024 * 1024 {
+        return Err("缓存 JSON 超过 128 MB 限制。".into());
+    }
+    let bytes = std::fs::read(&input).map_err(|error| format!("读取缓存文件失败：{error}"))?;
+    let export: WordCacheExport =
+        serde_json::from_slice(&bytes).map_err(|error| format!("缓存 JSON 格式无效：{error}"))?;
+    if export.version != 1 || export.export_type != "minitrans_word_cache" {
+        return Err("缓存文件类型或版本不受支持，未修改现有缓存。".into());
+    }
+    dictionary.import_ai_cache(&export.items)
+}
+
+#[tauri::command]
+fn clear_word_cache(dictionary: State<'_, dictionary::DictionaryState>) -> Result<(), String> {
+    dictionary.clear_ai_cache()
+}
+
+fn normalize_cache_words(raw: &str) -> (Vec<String>, usize) {
+    let normalized = raw.trim_start_matches('\u{feff}');
+    let mut seen = HashSet::new();
+    let mut words = Vec::new();
+    let mut duplicates = 0;
+    for part in normalized.split(|character| matches!(character, ',' | '，' | '\r' | '\n')) {
+        let word = part
+            .trim()
+            .trim_matches(|character| matches!(character, '\'' | '"' | '“' | '”' | '‘' | '’'))
+            .trim();
+        if word.is_empty() {
+            continue;
+        }
+        if seen.insert(word.to_lowercase()) {
+            words.push(word.to_string());
+        } else {
+            duplicates += 1;
+        }
+    }
+    (words, duplicates)
+}
+
+fn cache_word_key(config: &config::AppConfig, word: &str) -> String {
+    dictionary_cache_key(config, word, &config.target_language, "high")
+}
+
+fn preview_cache_words(
+    words: Vec<String>,
+    duplicates: usize,
+    config: &config::AppConfig,
+    dictionary: &dictionary::DictionaryState,
+) -> Result<CacheWordPreview, String> {
+    let mut cached = 0;
+    for word in &words {
+        if dictionary
+            .cached_explanation(&cache_word_key(config, word))?
+            .is_some()
+        {
+            cached += 1;
+        }
+    }
+    Ok(CacheWordPreview {
+        pending: words.len().saturating_sub(cached),
+        words,
+        duplicates,
+        cached,
+    })
+}
+
+#[tauri::command]
+fn preview_word_list(
+    path: String,
+    config: State<'_, config::ConfigState>,
+    dictionary: State<'_, dictionary::DictionaryState>,
+) -> Result<CacheWordPreview, String> {
+    let input = std::path::PathBuf::from(path.trim());
+    if !input
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("txt"))
+    {
+        return Err("词表文件必须使用 .txt 扩展名。".into());
+    }
+    let metadata =
+        std::fs::metadata(&input).map_err(|error| format!("读取词表文件信息失败：{error}"))?;
+    if metadata.len() > 8 * 1024 * 1024 {
+        return Err("词表文件超过 8 MB 限制。".into());
+    }
+    let bytes = std::fs::read(&input).map_err(|error| format!("读取词表失败：{error}"))?;
+    let text = String::from_utf8(bytes).map_err(|_| "词表不是有效的 UTF-8 文本。".to_string())?;
+    let (words, duplicates) = normalize_cache_words(&text);
+    if words.iter().any(|word| word.len() > 128) {
+        return Err("词表中存在超过 128 字节的项目。".into());
+    }
+    preview_cache_words(words, duplicates, &config.get(), &dictionary)
+}
+
+#[tauri::command]
+fn preview_gk_word_list(
+    config: State<'_, config::ConfigState>,
+    dictionary: State<'_, dictionary::DictionaryState>,
+) -> Result<CacheWordPreview, String> {
+    let gk_words = dictionary.gk_words()?;
+    let (words, duplicates) = normalize_cache_words(&gk_words.join("\n"));
+    preview_cache_words(words, duplicates, &config.get(), &dictionary)
+}
+
+fn iso_utc_timestamp() -> String {
+    let seconds = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64;
+    let days = seconds.div_euclid(86_400);
+    let day_seconds = seconds.rem_euclid(86_400);
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let day_of_era = z - era * 146_097;
+    let year_of_era =
+        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let mut year = year_of_era + era * 400;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_prime = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * month_prime + 2) / 5 + 1;
+    let month = month_prime + if month_prime < 10 { 3 } else { -9 };
+    year += i64::from(month <= 2);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
+        day_seconds / 3_600,
+        day_seconds / 60 % 60,
+        day_seconds % 60
+    )
+}
+
+#[tauri::command]
+fn cache_generation_status(
+    manager: State<'_, CacheGenerationManager>,
+) -> Option<CacheGenerationProgress> {
+    manager.0.lock().ok()?.as_ref().map(|task| task.progress())
+}
+
+#[tauri::command]
+fn cache_generation_control(
+    task_id: u32,
+    action: String,
+    manager: State<'_, CacheGenerationManager>,
+) -> Result<CacheGenerationProgress, String> {
+    let task = manager
+        .0
+        .lock()
+        .map_err(|_| "批量缓存任务状态不可用。".to_string())?
+        .clone()
+        .ok_or_else(|| "没有缓存生成任务。".to_string())?;
+    if task.id != task_id {
+        return Err("缓存生成任务已更换，请刷新状态。".into());
+    }
+    match action.as_str() {
+        "pause" if !task.stopped.load(Ordering::Acquire) => {
+            task.paused.store(true, Ordering::Release);
+            *task
+                .state
+                .lock()
+                .map_err(|_| "批量缓存任务状态不可用。".to_string())? = "paused".into();
+        }
+        "resume" if !task.stopped.load(Ordering::Acquire) => {
+            task.paused.store(false, Ordering::Release);
+            *task
+                .state
+                .lock()
+                .map_err(|_| "批量缓存任务状态不可用。".to_string())? = "running".into();
+        }
+        "stop" => {
+            task.stopped.store(true, Ordering::Release);
+            task.paused.store(false, Ordering::Release);
+            *task
+                .state
+                .lock()
+                .map_err(|_| "批量缓存任务状态不可用。".to_string())? = "stopping".into();
+        }
+        _ => return Err("批量任务操作无效。".into()),
+    }
+    Ok(task.progress())
+}
+
+#[tauri::command]
+fn start_cache_generation(
+    app: tauri::AppHandle,
+    manager: State<'_, CacheGenerationManager>,
+    config_state: State<'_, config::ConfigState>,
+    words: Vec<String>,
+    concurrency: u8,
+) -> Result<CacheGenerationProgress, String> {
+    let mut config = config_state.get();
+    if config.api_mode == config::ApiMode::Youdao {
+        return Err("批量 AI 讲解需要 OpenAI 兼容、Claude 或 Gemini 服务。".into());
+    }
+    if config.api_key.trim().is_empty() {
+        return Err("请先配置并保存当前模型的 API Key。".into());
+    }
+    if !(1..=5).contains(&concurrency) {
+        return Err("并发数必须在 1 到 5 之间。".into());
+    }
+    if words.len() > 100_000 {
+        return Err("单次词表不能超过 100,000 项。".into());
+    }
+    let mut seen = HashSet::new();
+    let words = words
+        .into_iter()
+        .map(|word| word.trim().to_string())
+        .filter(|word| {
+            !word.is_empty()
+                && word.len() <= 128
+                && word
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphabetic() || matches!(byte, b'-' | b'\'' | b' '))
+        })
+        .filter(|word| seen.insert(word.to_lowercase()))
+        .collect::<Vec<_>>();
+    if words.is_empty() {
+        return Err("没有可生成的英文词条。".into());
+    }
+    let mut active = manager
+        .0
+        .lock()
+        .map_err(|_| "批量缓存任务状态不可用。".to_string())?;
+    if active.as_ref().is_some_and(|task| {
+        matches!(
+            task.progress().state.as_str(),
+            "running" | "paused" | "stopping"
+        )
+    }) {
+        return Err("已有批量生成任务正在运行，请先暂停或停止。".into());
+    }
+    config.dictionary_difficulty = "high".into();
+    config.reasoning_enabled = false;
+    let id = CACHE_GENERATION_ID.fetch_add(1, Ordering::Relaxed).max(1);
+    let workers = usize::from(concurrency).min(words.len());
+    let task = Arc::new(CacheGenerationTask {
+        id,
+        words,
+        next: std::sync::atomic::AtomicUsize::new(0),
+        completed: std::sync::atomic::AtomicUsize::new(0),
+        skipped_cached: std::sync::atomic::AtomicUsize::new(0),
+        remaining_workers: std::sync::atomic::AtomicUsize::new(workers),
+        paused: AtomicBool::new(false),
+        stopped: AtomicBool::new(false),
+        state: Mutex::new("running".into()),
+        failed_words: Mutex::new(Vec::new()),
+        current_words: Mutex::new(Vec::new()),
+    });
+    *active = Some(Arc::clone(&task));
+    drop(active);
+    emit_cache_generation_progress(&app, &task);
+    for _ in 0..workers {
+        let app = app.clone();
+        let task = Arc::clone(&task);
+        let config = config.clone();
+        tauri::async_runtime::spawn(async move {
+            cache_generation_worker(app, task, config).await;
+        });
+    }
+    Ok(task.progress())
+}
+
+fn emit_cache_generation_progress(app: &tauri::AppHandle, task: &CacheGenerationTask) {
+    let _ = app.emit_to(
+        "settings",
+        "cache-management://generation-progress",
+        task.progress(),
+    );
+}
+
+async fn cache_generation_worker(
+    app: tauri::AppHandle,
+    task: Arc<CacheGenerationTask>,
+    config: config::AppConfig,
+) {
+    loop {
+        if task.stopped.load(Ordering::Acquire) {
+            break;
+        }
+        while task.paused.load(Ordering::Acquire) && !task.stopped.load(Ordering::Acquire) {
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        if task.stopped.load(Ordering::Acquire) {
+            break;
+        }
+        let index = task.next.fetch_add(1, Ordering::AcqRel);
+        let Some(word) = task.words.get(index).cloned() else {
+            break;
+        };
+        if let Ok(mut current) = task.current_words.lock() {
+            current.push(word.clone());
+        }
+        emit_cache_generation_progress(&app, &task);
+        let dictionary = app.state::<dictionary::DictionaryState>();
+        let cache_key = cache_word_key(&config, &word);
+        let result = match dictionary.cached_explanation(&cache_key) {
+            Ok(Some(_)) => {
+                task.skipped_cached.fetch_add(1, Ordering::AcqRel);
+                Ok(())
+            }
+            Ok(None) => {
+                generate_one_word_cache(&app, &task, &config, &dictionary, &word, &cache_key).await
+            }
+            Err(error) => Err(error),
+        };
+        if let Err(error) = result {
+            let cancelled_by_stop =
+                task.stopped.load(Ordering::Acquire) && error == "批量任务已停止";
+            if !cancelled_by_stop {
+                if let Ok(mut failed) = task.failed_words.lock() {
+                    failed.push(word.clone());
+                }
+                crate::startup_log(&format!(
+                    "cache generation task={} word_failed=true detail={error}",
+                    task.id
+                ));
+            }
+        }
+        if let Ok(mut current) = task.current_words.lock() {
+            current.retain(|item| item != &word);
+        }
+        task.completed.fetch_add(1, Ordering::AcqRel);
+        emit_cache_generation_progress(&app, &task);
+    }
+    if task.remaining_workers.fetch_sub(1, Ordering::AcqRel) == 1 {
+        let next_state = if task.stopped.load(Ordering::Acquire) {
+            "stopped"
+        } else {
+            "completed"
+        };
+        if let Ok(mut state) = task.state.lock() {
+            *state = next_state.into();
+        }
+        emit_cache_generation_progress(&app, &task);
+    }
+}
+
+async fn generate_one_word_cache(
+    app: &tauri::AppHandle,
+    task: &CacheGenerationTask,
+    config: &config::AppConfig,
+    dictionary: &dictionary::DictionaryState,
+    word: &str,
+    cache_key: &str,
+) -> Result<(), String> {
+    let mut explain_config = config.clone();
+    explain_config.system_prompt = dictionary_explanation_prompt("high");
+    for attempt in 0..=2 {
+        if task.stopped.load(Ordering::Acquire) {
+            return Err("批量任务已停止".into());
+        }
+        let request_id = CACHE_GENERATION_ID.fetch_add(1, Ordering::Relaxed).max(1);
+        let request = translator::translate_to(
+            app,
+            &explain_config,
+            word.to_string(),
+            request_id,
+            "settings",
+            "cache-management://generation-chunk",
+        );
+        let cancelled = async {
+            loop {
+                if task.stopped.load(Ordering::Acquire) {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+            }
+        };
+        tokio::pin!(request);
+        tokio::pin!(cancelled);
+        let response = match futures_util::future::select(request, cancelled).await {
+            futures_util::future::Either::Left((result, _)) => result,
+            futures_util::future::Either::Right(((), _)) => return Err("批量任务已停止".into()),
+        };
+        match response {
+            Ok(response) if !response.trim().is_empty() => {
+                let response = strip_dictionary_internal_markers(response.trim());
+                if response.trim().is_empty() {
+                    return Err("AI 未返回有效讲解。".into());
+                }
+                dictionary.save_explanation(cache_key, word, &response)?;
+                return Ok(());
+            }
+            Ok(_) => {
+                if attempt == 2 {
+                    return Err("AI 未返回有效讲解。".into());
+                }
+            }
+            Err(error) => {
+                let retryable = error.contains("429")
+                    || error.contains("超时")
+                    || error.contains("无法连接")
+                    || error.contains("连接失败");
+                if !retryable || attempt == 2 {
+                    return Err(error);
+                }
+            }
+        }
+        let delay_ms = 500_u64.saturating_mul(1_u64 << attempt);
+        tokio::select! {
+            _ = tokio::time::sleep(std::time::Duration::from_millis(delay_ms)) => {},
+            _ = async {
+                while !task.stopped.load(Ordering::Acquire) { tokio::time::sleep(std::time::Duration::from_millis(80)).await; }
+            } => return Err("批量任务已停止".into()),
+        }
+    }
+    Err("AI 讲解生成失败。".into())
 }
 
 #[tauri::command]
@@ -2263,14 +2793,15 @@ fn round_window(window: &tauri::WebviewWindow) {
 
 pub fn run() -> tauri::Result<()> {
     startup_log("stage=single_instance.plugin_registration.begin");
-    let builder =
-        tauri::Builder::default().plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
+    let builder = tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
             if let Err(error) = present_dictionary_window(app) {
                 startup_log(&format!(
                     "single-instance dictionary presentation failed: {error}"
                 ));
             }
-        }));
+        }))
+        .plugin(tauri_plugin_dialog::init());
     startup_log("stage=single_instance.plugin_registration.complete");
     startup_log("stage=config.load.begin");
     let config = config::load();
@@ -2283,6 +2814,7 @@ pub fn run() -> tauri::Result<()> {
         .manage(ExpressionCorrectionState::default())
         .manage(SentenceToolState::default())
         .manage(DictionaryDownloadState::default())
+        .manage(CacheGenerationManager::default())
         .invoke_handler(tauri::generate_handler![
             get_config,
             get_reading_engine,
@@ -2293,6 +2825,15 @@ pub fn run() -> tauri::Result<()> {
             set_reading_typography,
             dictionary_lookup,
             dictionary_status,
+            cache_management_stats,
+            export_word_cache,
+            import_word_cache,
+            clear_word_cache,
+            preview_word_list,
+            preview_gk_word_list,
+            cache_generation_status,
+            cache_generation_control,
+            start_cache_generation,
             import_dictionary_db,
             download_import_dictionary,
             cancel_dictionary_download,

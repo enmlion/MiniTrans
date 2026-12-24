@@ -603,6 +603,7 @@ html[data-view="settings"] .settings-layout {
 .settings-nav-item:hover { background: rgba(0,0,0,.045); color: #1d1d1f; }
 .settings-nav-item:active { transform: scale(.98); }
 .settings-nav-item.active { background: #fff; color: #007aff; font-weight: 600; box-shadow: 0 1px 3px rgba(0,0,0,.11); }
+.settings-nav-item > svg { flex: 0 0 auto; }
 .settings-category-stage { width: 100%; min-width: 0; flex: 1 1 auto; animation: settings-content-enter var(--motion-page-duration,240ms) var(--motion-ease,ease-out) both; }
 .settings-category-stage-hidden { display: none !important; }
 .settings-feedback-enter { display: inline-block; animation: settings-feedback-in var(--motion-duration,200ms) var(--motion-ease,ease-out) both; }
@@ -2504,6 +2505,31 @@ html[data-view="settings"] .settings-workspace:not(:has(.dictionary-panel.active
   flex: 0 0 58px !important;
   height: 58px !important;
   min-height: 58px !important;
+}
+
+html[data-view="settings"] .cache-management-page { display: grid; width: 100%; max-width: 760px; gap: 14px; margin: 0 auto 20px; }
+html[data-view="settings"] .cache-management-card { width: 100%; box-sizing: border-box; margin: 0 !important; }
+html[data-view="settings"] .cache-management-card > header { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+html[data-view="settings"] .cache-management-count { color: #3378c7; font-size: 13px; font-weight: 650; white-space: nowrap; }
+html[data-view="settings"] .cache-management-description { margin: 0 0 13px; color: #77808d; font-size: 12px; line-height: 1.6; }
+html[data-view="settings"] .cache-management-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+html[data-view="settings"] .cache-management-actions > button { min-height: 32px; gap: 6px; padding-inline: 11px; font-size: 12px; }
+html[data-view="settings"] .cache-clear-button { color: #b54745 !important; }
+html[data-view="settings"] .cache-clear-button:hover:not(:disabled) { background: #fff1f0 !important; color: #a33230 !important; }
+html[data-view="settings"] .cache-concurrency-label { display: inline-flex; align-items: center; gap: 7px; margin-left: auto; color: #687384; font-size: 12px; }
+html[data-view="settings"] .cache-concurrency-label select { min-width: 58px; height: 32px; padding: 0 8px; border: 1px solid rgba(0,0,0,.1); border-radius: 7px; background: #fff; color: #334155; }
+html[data-view="settings"] .cache-word-preview, html[data-view="settings"] .cache-generation-progress { display: grid; gap: 8px; margin-top: 14px; padding: 12px; border: 1px solid rgba(37,99,235,.12); border-radius: 9px; background: #f8fbff; color: #526172; font-size: 12px; }
+html[data-view="settings"] .cache-word-preview strong, html[data-view="settings"] .cache-generation-summary strong { color: #334155; font-size: 13px; }
+html[data-view="settings"] .cache-word-preview small, html[data-view="settings"] .cache-generation-progress small { color: #7b8796; line-height: 1.5; overflow-wrap: anywhere; }
+html[data-view="settings"] .cache-word-preview > button { justify-self: start; min-height: 31px; gap: 5px; padding-inline: 11px; font-size: 12px; }
+html[data-view="settings"] .cache-generation-summary { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 6px 12px; }
+html[data-view="settings"] .cache-generation-track { height: 7px; overflow: hidden; border-radius: 999px; background: #e8eef6; }
+html[data-view="settings"] .cache-generation-track > span { display: block; height: 100%; border-radius: inherit; background: #2780e3; transition: width 180ms ease; }
+html[data-view="settings"] .cache-generation-failures { color: #ad4a43 !important; }
+html[data-view="settings"] .cache-management-notice { max-width: 760px; margin: 0 auto 12px; color: #596575; font-size: 12px; line-height: 1.5; }
+@media (max-width: 720px) {
+  html[data-view="settings"] .cache-generation-summary { align-items: flex-start; flex-direction: column; }
+  html[data-view="settings"] .cache-concurrency-label { margin-left: 0; }
 }
 
 /* Let the selection translation card follow its content and cap only its result scroll area. */

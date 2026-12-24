@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import { BookOpen, Check, Database, Download, Eye, EyeOff, Languages, MessageSquareText, PanelLeftClose, PanelLeftOpen, RotateCcw, Settings2, SlidersHorizontal, Sparkles, X } from 'lucide-react';
+import { open, save } from '@tauri-apps/plugin-dialog';
+import { BookOpen, Check, Database, Download, Eye, EyeOff, Languages, MessageSquareText, PanelLeftClose, PanelLeftOpen, Play, RotateCcw, Settings2, SlidersHorizontal, Sparkles, Square, X } from 'lucide-react';
 import { API_PRESETS, DEFAULT_SYSTEM_PROMPT, LANGUAGE_OPTIONS, type ApiMode, type DictionaryAiMode, type DictionaryDifficulty, type MotionLevel, type TranslationConfig } from '../types';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader } from '@/components/ui/card';
@@ -28,9 +29,12 @@ interface SettingsViewProps {
   onFetchModels: () => void;
 }
 
-type SettingsCategory = 'dictionary' | 'service' | 'prompt' | 'general' | 'appearance';
+type SettingsCategory = 'dictionary' | 'service' | 'prompt' | 'general' | 'appearance' | 'cache';
 type DictionaryStatus = { available: boolean; path: string; message: string; cacheAvailable: boolean };
 type DictionaryDownloadProgress = { requestId: number; stage: string; downloadedBytes: number; totalBytes?: number; percent: number; message: string };
+type CacheStats = { entries: number; estimatedBytes: number };
+type WordPreview = { words: string[]; duplicates: number; cached: number; pending: number };
+type CacheGenerationProgress = { taskId: number; state: string; total: number; completed: number; skippedCached: number; failedWords: string[]; currentWords: string[] };
 
 const SIDEBAR_STORAGE_KEY = 'minitrans-settings-sidebar-collapsed-v2';
 
@@ -53,7 +57,14 @@ const CATEGORIES = [
   { id: 'prompt', label: '提示词', icon: MessageSquareText },
   { id: 'general', label: '常规偏好', icon: SlidersHorizontal },
   { id: 'appearance', label: '外观与动效', icon: Sparkles },
+  { id: 'cache', label: '缓存管理', icon: Database },
 ] as const;
+
+function formatCacheBytes(bytes: number) {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+}
 
 export default function SettingsView({ config, savedDictionaryDifficulty, onResetDraft, onChange, onSave, saved, notice, ready, models, onModelsChange, fetchingModels, onFetchModels }: SettingsViewProps) {
   const [category, setCategory] = useState<SettingsCategory>('dictionary');
@@ -68,6 +79,12 @@ export default function SettingsView({ config, savedDictionaryDifficulty, onRese
   const [dictionaryBusy, setDictionaryBusy] = useState(false);
   const [dictionaryError, setDictionaryError] = useState('');
   const [downloadProgress, setDownloadProgress] = useState<DictionaryDownloadProgress | null>(null);
+  const [cacheStats, setCacheStats] = useState<CacheStats | null>(null);
+  const [cacheBusy, setCacheBusy] = useState(false);
+  const [cacheNotice, setCacheNotice] = useState('');
+  const [wordPreview, setWordPreview] = useState<WordPreview | null>(null);
+  const [wordConcurrency, setWordConcurrency] = useState(3);
+  const [cacheGeneration, setCacheGeneration] = useState<CacheGenerationProgress | null>(null);
   const downloadRequestId = useRef(0);
   useEffect(() => {
     const unlisten = listen<string>('minitrans://navigate-to', ({ payload }) => {
@@ -94,6 +111,24 @@ export default function SettingsView({ config, savedDictionaryDifficulty, onRese
       if (!disposed) setDictionaryStatus(payload);
     });
     return () => { disposed = true; void unlisten.then((off) => off()); void unlistenStatus.then((off) => off()); };
+  }, []);
+  const refreshCacheStats = async () => {
+    try { setCacheStats(await invoke<CacheStats>('cache_management_stats')); }
+    catch (reason) { setCacheNotice(`读取 AI 缓存统计失败：${String(reason)}`); }
+  };
+  useEffect(() => {
+    if (category !== 'cache') return;
+    void refreshCacheStats();
+    void invoke<CacheGenerationProgress | null>('cache_generation_status').then((progress) => { if (progress) setCacheGeneration(progress); }).catch(() => {});
+    const timer = window.setInterval(() => void refreshCacheStats(), 3000);
+    return () => window.clearInterval(timer);
+  }, [category]);
+  useEffect(() => {
+    const unlisten = listen<CacheGenerationProgress>('cache-management://generation-progress', ({ payload }) => {
+      setCacheGeneration(payload);
+      if (payload.completed === payload.total || payload.state === 'stopped') void refreshCacheStats();
+    });
+    return () => { void unlisten.then((off) => off()); };
   }, []);
   const update = <K extends keyof TranslationConfig>(key: K, value: TranslationConfig[K]) => onChange({ ...config, [key]: value });
   const preset = API_PRESETS[config.apiMode];
@@ -135,6 +170,71 @@ export default function SettingsView({ config, savedDictionaryDifficulty, onRese
     } finally { setDictionaryBusy(false); }
   };
 
+  const exportWordCache = async () => {
+    setCacheNotice('');
+    try {
+      const now = new Date();
+      const date = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}`;
+      const path = await save({ defaultPath: `minitrans-word-cache-${date}.json`, filters: [{ name: 'JSON 缓存', extensions: ['json'] }] });
+      if (!path) return;
+      const count = await invoke<number>('export_word_cache', { path });
+      setCacheNotice(`已导出 ${count} 条 AI 缓存记录。`);
+    } catch (reason) { setCacheNotice(`导出失败：${String(reason)}`); }
+  };
+  const importWordCache = async () => {
+    setCacheNotice('');
+    try {
+      const path = await open({ multiple: false, filters: [{ name: 'MiniTrans 缓存 JSON', extensions: ['json'] }] });
+      if (!path || Array.isArray(path)) return;
+      const result = await invoke<{ inserted: number; updated: number; skipped: number }>('import_word_cache', { path });
+      setCacheNotice(`导入完成：新增 ${result.inserted} 条 / 更新 ${result.updated} 条 / 跳过 ${result.skipped} 条。`);
+      await refreshCacheStats();
+    } catch (reason) { setCacheNotice(`导入失败：${String(reason)}`); }
+  };
+  const clearWordCache = async () => {
+    if (!window.confirm('确定清空全部 AI 缓存吗？此操作不会删除 ECDICT 词库或 TTS 音频。')) return;
+    setCacheBusy(true);
+    try {
+      await invoke('clear_word_cache');
+      setCacheNotice('AI 缓存已清空。');
+      await refreshCacheStats();
+    } catch (reason) { setCacheNotice(`清空失败：${String(reason)}`); }
+    finally { setCacheBusy(false); }
+  };
+  const chooseWordList = async () => {
+    setCacheNotice('');
+    try {
+      const path = await open({ multiple: false, filters: [{ name: 'UTF-8 词表', extensions: ['txt'] }] });
+      if (!path || Array.isArray(path)) return;
+      const preview = await invoke<WordPreview>('preview_word_list', { path });
+      setWordPreview(preview);
+      if (!preview.words.length) setCacheNotice('词表中没有识别到有效词条。');
+    } catch (reason) { setCacheNotice(`读取词表失败：${String(reason)}`); }
+  };
+  const chooseGkList = async () => {
+    setCacheNotice('');
+    try {
+      const preview = await invoke<WordPreview>('preview_gk_word_list');
+      setWordPreview(preview);
+      if (!preview.words.length) setCacheNotice('本地 ECDICT 中没有识别到 gk 标签词条。');
+    } catch (reason) { setCacheNotice(`读取高考词表失败：${String(reason)}`); }
+  };
+  const startCacheGeneration = async (words = wordPreview?.words ?? []) => {
+    if (!words.length) { setCacheNotice('请先载入并预览有效词表。'); return; }
+    setCacheBusy(true);
+    try {
+      const progress = await invoke<CacheGenerationProgress>('start_cache_generation', { words, concurrency: wordConcurrency });
+      setCacheGeneration(progress);
+      setCacheNotice('批量缓存生成已开始。');
+    } catch (reason) { setCacheNotice(`无法开始生成：${String(reason)}`); }
+    finally { setCacheBusy(false); }
+  };
+  const controlCacheGeneration = async (action: 'pause' | 'resume' | 'stop') => {
+    if (!cacheGeneration) return;
+    try { setCacheGeneration(await invoke<CacheGenerationProgress>('cache_generation_control', { taskId: cacheGeneration.taskId, action })); }
+    catch (reason) { setCacheNotice(`任务操作失败：${String(reason)}`); }
+  };
+
   const toggleSidebar = () => setSidebarExpanded((expanded) => !expanded);
 
   return <main className={`settings-window mac-settings-window settings-layout ${sidebarExpanded ? '' : 'settings-sidebar-collapsed'}`}>
@@ -150,7 +250,7 @@ export default function SettingsView({ config, savedDictionaryDifficulty, onRese
         <div className={`dictionary-panel ${category === 'dictionary' ? 'active' : 'inactive'}`} aria-hidden={category !== 'dictionary'}><DictionaryTranslation aiMode={config.dictionaryAiMode} difficulty={savedDictionaryDifficulty} motionLevel={config.motionLevel} loadingStyle={config.loadingStyle} textRevealStyle={config.textRevealStyle} model={config.model} readingSettings={config} onToggleSidebar={toggleSidebar} sidebarCollapsed={!sidebarExpanded} isActive={category === 'dictionary'} /></div>
 
         <div key={category} className={`settings-category-stage ${category === 'dictionary' ? 'settings-category-stage-hidden' : ''}`}>
-        {category !== 'dictionary' && <div className="settings-heading mac-settings-heading settings-category-heading">{!sidebarExpanded && <button type="button" className="sidebar-toggle-button sidebar-toggle-floating" aria-label="展开侧边栏" title="展开侧边栏" onClick={toggleSidebar}><PanelLeftOpen size={18} /></button>}<div className="settings-icon"><activeCategory.icon size={19} /></div><div><h1>{activeCategory.label}</h1><p>{category === 'service' ? '选择翻译接口并配置连接信息' : category === 'prompt' ? '自定义翻译与词典回复方式' : category === 'general' ? '调整划词翻译的常规行为' : '选择界面动效及译文出现方式'}</p></div></div>}
+        {category !== 'dictionary' && <div className="settings-heading mac-settings-heading settings-category-heading">{!sidebarExpanded && <button type="button" className="sidebar-toggle-button sidebar-toggle-floating" aria-label="展开侧边栏" title="展开侧边栏" onClick={toggleSidebar}><PanelLeftOpen size={18} /></button>}<div className="settings-icon"><activeCategory.icon size={19} /></div><div><h1>{activeCategory.label}</h1><p>{category === 'service' ? '选择翻译接口并配置连接信息' : category === 'prompt' ? '自定义翻译与词典回复方式' : category === 'general' ? '调整划词翻译的常规行为' : category === 'appearance' ? '选择界面动效及译文出现方式' : '管理本机 AI 缓存与批量词条讲解'}</p></div></div>}
 
         {category === 'service' && <Card className="settings-section mac-settings-card shadcn-settings-card settings-category-card" aria-label="翻译服务配置">
           <CardHeader>接口配置</CardHeader>
@@ -219,10 +319,25 @@ export default function SettingsView({ config, savedDictionaryDifficulty, onRese
           <div className="preference-row mac-preference-row"><div className="motion-setting-label"><label htmlFor="text-reveal-style">译文动效</label><small>译文到达后的段落入场效果</small></div><div className="text-reveal-control"><button type="button" className="reveal-preview-button" title="重播译文动效预览" aria-label="重播译文动效预览" onClick={() => setPreviewEpoch((epoch) => epoch + 1)}><span key={previewEpoch} className={`reveal-preview reveal-preview-${config.textRevealStyle}`}>{config.textRevealStyle === 'scramble' ? <ScrambledText text="译文预览" motion={config.motionLevel} /> : '译文预览'}</span></button><Select id="text-reveal-style" containerClassName="settings-select-wrap text-reveal-select-wrap" className="text-reveal-select" value={config.textRevealStyle} onChange={(event) => update('textRevealStyle', event.target.value as TranslationConfig['textRevealStyle'])}><option value="blur">墨水对焦</option><option value="scramble">乱码解码</option><option value="wipe">光斑揭开</option><option value="slide">字幕上推</option><option value="pop">气泡微弹</option></Select></div></div>
           <div className="preference-row mac-preference-row"><div className="motion-setting-label"><label htmlFor="loading-style">加载动画</label><small>等待译文期间的流式文字效果</small></div><Select id="loading-style" containerClassName="settings-select-wrap loading-style-select-wrap" className="loading-style-select" value={config.loadingStyle} onChange={(event) => update('loadingStyle', event.target.value as TranslationConfig['loadingStyle'])}><option value="decode">字符解码</option><option value="glide">跨语滑翔</option><option value="shimmer">扫光骨架</option><option value="dots">灵动气泡</option></Select></div>
         </CardContent></Card>}
+
+        {category === 'cache' && <div className="cache-management-page settings-category-card">
+          <Card className="settings-section mac-settings-card shadcn-settings-card cache-management-card" aria-label="AI 缓存管理"><CardHeader><span>AI 缓存</span><span className="cache-management-count">{cacheStats ? `${cacheStats.entries} 条 / ${formatCacheBytes(cacheStats.estimatedBytes)}` : '统计读取中…'}</span></CardHeader><CardContent>
+            <p className="cache-management-description">包含词典讲解、划词翻译与句子工具缓存。导出文件仅含缓存表记录，不包含 API Key、请求地址或本机设置。</p>
+            <div className="cache-management-actions"><Button type="button" variant="secondary" disabled={cacheBusy} onClick={() => void exportWordCache()}><Download size={15} />导出 JSON</Button><Button type="button" variant="secondary" disabled={cacheBusy} onClick={() => void importWordCache()}>导入并合并</Button><Button type="button" variant="ghost" className="cache-clear-button" disabled={cacheBusy || !cacheStats?.entries} onClick={() => void clearWordCache()}>清空 AI 缓存</Button><Button type="button" variant="ghost" disabled={cacheBusy} onClick={() => void refreshCacheStats()}>刷新统计</Button></div>
+          </CardContent></Card>
+
+          <Card className="settings-section mac-settings-card shadcn-settings-card cache-management-card" aria-label="批量预生成词典讲解"><CardHeader>批量预生成缓存</CardHeader><CardContent>
+            <p className="cache-management-description">选择 UTF-8、逗号或换行分隔的 .txt 词表，或从只读 ECDICT 提取带 gk 标签的词。使用当前 AI 服务按高中难度生成并复用现有缓存 key。</p>
+            <div className="cache-management-actions"><Button type="button" variant="secondary" disabled={cacheBusy || cacheGeneration?.state === 'running'} onClick={() => void chooseWordList()}>选择 .txt 词表</Button><Button type="button" variant="secondary" disabled={cacheBusy || cacheGeneration?.state === 'running'} onClick={() => void chooseGkList()}>从 ECDICT 载入高考词</Button><label className="cache-concurrency-label">并发<select value={wordConcurrency} onChange={(event) => setWordConcurrency(Number(event.target.value))}>{[1, 2, 3, 4, 5].map((value) => <option key={value} value={value}>{value}</option>)}</select></label></div>
+            {wordPreview && <div className="cache-word-preview"><strong>已识别 {wordPreview.words.length} 个词</strong><span>跳过 {wordPreview.duplicates} 个重复项，其中 {wordPreview.cached} 个已命中缓存，待生成 {wordPreview.pending} 个</span><small>预览：{wordPreview.words.slice(0, 10).join('、') || '无'}</small><Button type="button" disabled={!wordPreview.pending || cacheBusy || cacheGeneration?.state === 'running'} onClick={() => void startCacheGeneration()}><Play size={14} />开始生成</Button></div>}
+            {cacheGeneration && <div className="cache-generation-progress" role="status"><div className="cache-generation-summary"><strong>{cacheGeneration.state === 'running' ? '正在生成' : cacheGeneration.state === 'paused' ? '已暂停' : cacheGeneration.state === 'stopping' ? '正在停止' : cacheGeneration.state === 'stopped' ? '已停止' : '任务完成'}</strong><span>{cacheGeneration.total} 总数 / {cacheGeneration.completed} 已完成 / {cacheGeneration.skippedCached} 跳过（已缓存） / {cacheGeneration.failedWords.length} 失败</span></div><div className="cache-generation-track"><span style={{ width: `${cacheGeneration.total ? Math.min(100, cacheGeneration.completed / cacheGeneration.total * 100) : 0}%` }} /></div><small>当前：{cacheGeneration.currentWords.join('、') || '—'}</small>{cacheGeneration.failedWords.length > 0 && <small className="cache-generation-failures">失败词条：{cacheGeneration.failedWords.slice(0, 30).join('、')}{cacheGeneration.failedWords.length > 30 ? '…' : ''}</small>}<div className="cache-management-actions">{cacheGeneration.state === 'running' && <Button type="button" variant="secondary" onClick={() => void controlCacheGeneration('pause')}>暂停</Button>}{cacheGeneration.state === 'paused' && <Button type="button" variant="secondary" onClick={() => void controlCacheGeneration('resume')}>继续</Button>}{['running', 'paused'].includes(cacheGeneration.state) && <Button type="button" variant="ghost" onClick={() => void controlCacheGeneration('stop')}><Square size={13} />停止</Button>}{cacheGeneration.failedWords.length > 0 && ['completed', 'stopped'].includes(cacheGeneration.state) && <Button type="button" variant="secondary" onClick={() => void startCacheGeneration(cacheGeneration.failedWords)}>重试失败项</Button>}</div></div>}
+          </CardContent></Card>
+          {cacheNotice && <p className="cache-management-notice" role="status">{cacheNotice}</p>}
+        </div>}
         </div>
       </div>
 
-      {category !== 'dictionary' && <footer className="settings-footer mac-settings-footer settings-side-footer"><span key={`${notice}-${saved}-${ready}`} className="settings-status settings-feedback-enter" role="status">{notice || (ready ? '设置仅保存在本机' : '正在读取设置…')}</span><Button className="save-button mac-save-button" disabled={!ready} onClick={onSave}>{saved ? <><Check size={15} />已保存</> : '保存设置'}</Button></footer>}
+      {category !== 'dictionary' && category !== 'cache' && <footer className="settings-footer mac-settings-footer settings-side-footer"><span key={`${notice}-${saved}-${ready}`} className="settings-status settings-feedback-enter" role="status">{notice || (ready ? '设置仅保存在本机' : '正在读取设置…')}</span><Button className="save-button mac-save-button" disabled={!ready} onClick={onSave}>{saved ? <><Check size={15} />已保存</> : '保存设置'}</Button></footer>}
     </section>
   </main>;
 }
