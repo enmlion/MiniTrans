@@ -335,7 +335,7 @@ html[data-view="toolbar"] #root {
   display: flex !important;
   align-items: flex-start !important;
   justify-content: center !important;
-  padding: 28px 6px 4px !important;
+  padding: 32px 6px 4px !important;
 }
 html[data-view="toolbar"] .toolbar-window {
   box-sizing: border-box !important;
@@ -414,43 +414,34 @@ html[data-view="toolbar"] .toolbar-window .toolbar-divider {
   border: 0 !important;
   background: rgba(15, 23, 42, .1) !important;
 }
-html[data-view="toolbar"] .toolbar-expand-wrap {
-  position: relative !important;
-  display: inline-flex !important;
-  width: 28px !important;
-  height: 28px !important;
-  flex: 0 0 28px !important;
-  align-items: center !important;
-  justify-content: center !important;
+html[data-view="toolbar"] .toolbar-button-wrap {
+  position: relative;
+  display: inline-flex;
+  flex: none;
 }
 html[data-view="toolbar"] .toolbar-window .toolbar-expand { width: 28px !important; height: 28px !important; padding: 0 !important; }
 html[data-view="toolbar"] .toolbar-tooltip {
-  position: absolute !important;
-  z-index: 20 !important;
-  right: -2px !important;
-  bottom: calc(100% + 6px) !important;
-  width: max-content !important;
-  padding: 5px 8px !important;
-  border: 1px solid rgba(15, 23, 42, .08) !important;
-  border-radius: 6px !important;
-  background: #1e293b !important;
-  color: #fff !important;
-  font-size: 11px !important;
-  font-weight: 500 !important;
-  line-height: 1.2 !important;
-  white-space: nowrap !important;
-  pointer-events: none !important;
-  opacity: 0 !important;
-  visibility: hidden !important;
-  transform: translateY(2px) !important;
-  transition: opacity 120ms ease, transform 120ms ease, visibility 0s linear 120ms !important;
+  position: absolute;
+  z-index: 20;
+  left: 50%;
+  bottom: calc(100% + 8px);
+  width: max-content;
+  padding: 5px 8px;
+  border: 1px solid rgba(15, 23, 42, .08);
+  border-radius: 6px;
+  background: #1e293b;
+  color: #fff;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.2;
+  white-space: nowrap;
+  pointer-events: none;
+  transform: translateX(-50%);
 }
-html[data-view="toolbar"] .toolbar-expand-wrap:hover .toolbar-tooltip,
-html[data-view="toolbar"] .toolbar-expand-wrap:focus-within .toolbar-tooltip {
-  opacity: 1 !important;
-  visibility: visible !important;
-  transform: translateY(0) !important;
-  transition-delay: 300ms, 300ms, 0s !important;
+html[data-view="toolbar"] .toolbar-button-wrap-expand .toolbar-tooltip {
+  left: auto;
+  right: -2px;
+  transform: none;
 }
 @keyframes motion-caret { from { opacity: .25; } to { opacity: 1; } }
 

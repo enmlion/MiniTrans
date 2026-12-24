@@ -31,7 +31,7 @@ mod win {
         thread,
         time::{Duration, Instant},
     };
-    use tauri::{AppHandle, Manager};
+    use tauri::{AppHandle, Emitter, Manager};
     use windows::{
         core::Interface,
         Win32::{
@@ -314,9 +314,8 @@ mod win {
 
             if let Some(toolbar) = app.get_webview_window("toolbar") {
                 let scale = toolbar.scale_factor().unwrap_or(1.0);
-                // The pill sits 28 logical pixels below the transparent window
-                // top to leave room for its hover tooltip.
-                let pill_inset = (28.0 * scale).round() as i32;
+                // Match the toolbar root's 32px top padding for hover tooltips.
+                let pill_inset = (32.0 * scale).round() as i32;
                 let pill_height = (36.0 * scale).round() as i32;
                 let mut position = tauri::PhysicalPosition::new(
                     release.x.saturating_add(8),
@@ -355,6 +354,9 @@ mod win {
                     crate::startup_log(&format!(
                         "selection toolbar topmost update failed: {error}"
                     ));
+                }
+                if let Err(error) = app.emit_to("toolbar", "minitrans://toolbar-selection", ()) {
+                    crate::startup_log(&format!("selection toolbar reset event failed: {error}"));
                 }
                 if let Err(error) = toolbar.show() {
                     crate::startup_log(&format!("selection toolbar show failed: {error}"));
