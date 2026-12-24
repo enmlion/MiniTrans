@@ -1393,7 +1393,10 @@ async fn synthesize_speech(
     let config = config_state.get();
     let api_key = api_key.unwrap_or(config.tts_api_key);
     let model = model.unwrap_or(config.tts_model);
-    let voice = voice.unwrap_or(config.tts_voice);
+    let mut voice = voice.unwrap_or(config.tts_voice);
+    if model.eq_ignore_ascii_case("FunAudioLLM/CosyVoice2-0.5B") && !voice.contains(':') {
+        voice = format!("FunAudioLLM/CosyVoice2-0.5B:{}", voice.trim());
+    }
     let endpoint = config::normalize_tts_base_url(
         base_url.as_deref().unwrap_or(config.tts_base_url.as_str()),
     )?;

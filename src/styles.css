@@ -888,8 +888,7 @@ html[data-view="settings"] .settings-content-scroll:has(.dictionary-panel.active
 .read-aloud-error { display: block; max-width: 270px; color: #b42318; font-size: 11px; line-height: 1.35; }
 .read-aloud-control:not(:has(.reading-engine-test-button)) > .read-aloud-error { position: absolute; z-index: 20; top: calc(100% + 3px); left: 0; width: max-content; padding: 4px 7px; border: 1px solid #f1c7c5; border-radius: 6px; background: #fff7f6; box-shadow: 0 2px 6px rgba(30,41,59,.1); }
 .reading-engine-controls { display: flex; min-width: 0; align-items: center; justify-content: flex-end; gap: 8px; }
-.reading-engine-controls .read-aloud-control { flex-direction: column; align-items: flex-end; }
-.reading-engine-controls .read-aloud-error { max-width: 380px; text-align: right; }
+.reading-engine-error { width: 100%; box-sizing: border-box; margin: 0; padding: 8px 16px 10px; color: #b42318; font-size: 11px; line-height: 1.45; text-align: left; overflow-wrap: anywhere; }
 .reading-engine-select-wrap { width: 250px; min-width: 250px; flex: 0 0 250px; }
 .reading-engine-test-button { height: 32px !important; padding-inline: 10px !important; gap: 5px; white-space: nowrap; }
 .reading-engine-test-button > svg { flex: 0 0 auto; }

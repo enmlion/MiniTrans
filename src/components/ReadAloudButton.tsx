@@ -101,26 +101,33 @@ function playAudio(source: string): Promise<void> {
   });
 }
 
-export default function ReadAloudButton({ text, settings, className, useDraftConfig = false, buttonLabel }: { text: string; settings: ReadingSettings; className?: string; useDraftConfig?: boolean; buttonLabel?: string }) {
+export default function ReadAloudButton({ text, settings, className, useDraftConfig = false, buttonLabel, onErrorChange, showInlineError = true }: { text: string; settings: ReadingSettings; className?: string; useDraftConfig?: boolean; buttonLabel?: string; onErrorChange?: (message: string) => void; showInlineError?: boolean }) {
   const [playing, setPlaying] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
   const tokenRef = useRef(0);
+  const updateError = (message: string) => {
+    setErrorMessage(message);
+    onErrorChange?.(message);
+  };
   useEffect(() => () => {
     if (tokenRef.current === activeToken) stopReading();
   }, []);
+  useEffect(() => {
+    updateError('');
+  }, [settings.readingEngine, settings.ttsBaseUrl, settings.ttsApiKey, settings.ttsModel, settings.ttsVoice]);
 
   const onClick = async () => {
     if (playing && tokenRef.current === activeToken) {
       stopReading();
       setPlaying(false);
-      setErrorMessage('');
+      updateError('');
       return;
     }
     stopReading();
     const token = activeToken;
     tokenRef.current = token;
     setPlaying(true);
-    setErrorMessage('');
+    updateError('');
 
     let engine = settings.readingEngine;
     if (!useDraftConfig) {
@@ -128,12 +135,11 @@ export default function ReadAloudButton({ text, settings, className, useDraftCon
         engine = await invoke<ReadingEngine>('get_reading_engine');
       } catch (error) {
         console.error('[MiniTrans TTS] Failed to read the active engine setting.', error);
-        setErrorMessage(`读取朗读设置失败：${String(error)}`);
+        updateError(`读取朗读设置失败：${String(error)}`);
       }
     }
     if (tokenRef.current !== activeToken || token !== activeToken) return;
 
-    let apiFailure = '';
     if (engine === 'tts-api') {
       try {
         const source = await invoke<string>('synthesize_speech', {
@@ -147,22 +153,25 @@ export default function ReadAloudButton({ text, settings, className, useDraftCon
         });
         if (tokenRef.current !== activeToken || token !== activeToken) return;
         await playAudio(source);
+        if (tokenRef.current === token && token === activeToken) setPlaying(false);
         return;
       } catch (error) {
         if (tokenRef.current !== activeToken || token !== activeToken) return;
-        apiFailure = error instanceof Error ? error.message : String(error);
-        console.error('[MiniTrans TTS] API synthesis or playback failed. Falling back to system speech.', error);
+        const message = error instanceof Error ? error.message : String(error);
+        console.error('[MiniTrans TTS] API synthesis or playback failed.', error);
+        updateError(`TTS API 朗读失败：${message}`);
+        setPlaying(false);
+        return;
       }
     }
 
     try {
       await systemSpeak(text, () => tokenRef.current === token && token === activeToken);
       if (tokenRef.current !== activeToken || token !== activeToken) return;
-      if (apiFailure) setErrorMessage(`TTS API 失败，已改用系统语音：${apiFailure}`);
     } catch (error) {
       if (tokenRef.current !== activeToken || token !== activeToken) return;
       console.error('[MiniTrans TTS] System speech failed.', error);
-      setErrorMessage(error instanceof Error ? error.message : String(error));
+      updateError(error instanceof Error ? error.message : String(error));
     } finally {
       if (tokenRef.current === token && token === activeToken) setPlaying(false);
     }
@@ -170,6 +179,6 @@ export default function ReadAloudButton({ text, settings, className, useDraftCon
 
   return <span className="read-aloud-control">
     <Button type="button" variant={buttonLabel ? 'secondary' : 'ghost'} size={buttonLabel ? 'sm' : 'icon'} className={className} title={playing ? '停止朗读' : buttonLabel ? '试听朗读' : '朗读'} aria-label={playing ? '停止朗读' : buttonLabel ? '试听朗读' : '朗读'} disabled={!text.trim()} onClick={() => void onClick()}><Volume2 size={15} />{buttonLabel && <span>{playing ? '正在试听' : buttonLabel}</span>}</Button>
-    {errorMessage && <small className="read-aloud-error" role="status">{errorMessage}</small>}
+    {showInlineError && errorMessage && <small className="read-aloud-error" role="status">{errorMessage}</small>}
   </span>;
 }
