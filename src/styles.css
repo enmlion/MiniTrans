@@ -2507,17 +2507,23 @@ html[data-view="settings"] .settings-workspace:not(:has(.dictionary-panel.active
   min-height: 58px !important;
 }
 
-html[data-view="settings"] .cache-management-page { display: grid; width: 100%; max-width: 760px; gap: 14px; margin: 0 auto 20px; }
-html[data-view="settings"] .cache-management-card { width: 100%; box-sizing: border-box; margin: 0 !important; }
-html[data-view="settings"] .cache-management-card > header { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-html[data-view="settings"] .cache-management-count { color: #3378c7; font-size: 13px; font-weight: 650; white-space: nowrap; }
-html[data-view="settings"] .cache-management-description { margin: 0 0 13px; color: #77808d; font-size: 12px; line-height: 1.6; }
-html[data-view="settings"] .cache-management-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-html[data-view="settings"] .cache-management-actions > button { min-height: 32px; gap: 6px; padding-inline: 11px; font-size: 12px; }
-html[data-view="settings"] .cache-clear-button { color: #b54745 !important; }
+html[data-view="settings"] .cache-management-page { display: grid; width: 100%; max-width: 760px; gap: 16px; margin: 0 auto 20px; }
+html[data-view="settings"] .cache-management-card { display: flex; width: 100%; box-sizing: border-box; flex-direction: column; gap: 12px; margin: 0 !important; padding: 20px !important; }
+html[data-view="settings"] .cache-management-card > header { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 0 !important; }
+html[data-view="settings"] .cache-management-card > div { width: 100%; box-sizing: border-box; padding: 0 !important; }
+html[data-view="settings"] .cache-management-count { flex: 0 0 auto; border-radius: 9999px; background: rgba(37,99,235,.08); padding: 4px 10px; color: #2563eb; font-size: 13px; font-weight: 650; font-variant-numeric: tabular-nums; white-space: nowrap; }
+html[data-view="settings"] .cache-management-description { max-width: 100%; margin: 0; color: #697586; font-size: 13px; line-height: 1.6; }
+html[data-view="settings"] .cache-management-actions { display: flex; width: 100%; box-sizing: border-box; flex-wrap: wrap; align-items: center; gap: 8px; }
+html[data-view="settings"] .cache-management-actions > button { height: 34px; min-height: 34px; gap: 6px; border-radius: 8px; padding-inline: 11px; font-size: 12px; }
+html[data-view="settings"] .cache-primary-actions { justify-content: space-between; }
+html[data-view="settings"] .cache-primary-actions-left, html[data-view="settings"] .cache-source-actions { display: flex; min-width: 0; flex-wrap: wrap; align-items: center; gap: 8px; }
+html[data-view="settings"] .cache-refresh-button { border: 1px solid #dce2ea !important; background: #fff !important; color: #596575 !important; }
+html[data-view="settings"] .cache-refresh-button:hover:not(:disabled) { background: #f5f7fa !important; color: #334155 !important; }
+html[data-view="settings"] .cache-clear-button { margin-left: auto; border: 1px solid #f1c9c7 !important; background: #fff !important; color: #b54745 !important; }
 html[data-view="settings"] .cache-clear-button:hover:not(:disabled) { background: #fff1f0 !important; color: #a33230 !important; }
+html[data-view="settings"] .cache-generation-actions { justify-content: space-between; }
 html[data-view="settings"] .cache-concurrency-label { display: inline-flex; align-items: center; gap: 7px; margin-left: auto; color: #687384; font-size: 12px; }
-html[data-view="settings"] .cache-concurrency-label select { min-width: 58px; height: 32px; padding: 0 8px; border: 1px solid rgba(0,0,0,.1); border-radius: 7px; background: #fff; color: #334155; }
+html[data-view="settings"] .cache-concurrency-label select { min-width: 64px; height: 34px; padding: 0 8px; border: 1px solid rgba(0,0,0,.1); border-radius: 8px; background: #fff; color: #334155; }
 html[data-view="settings"] .cache-word-preview, html[data-view="settings"] .cache-generation-progress { display: grid; gap: 8px; margin-top: 14px; padding: 12px; border: 1px solid rgba(37,99,235,.12); border-radius: 9px; background: #f8fbff; color: #526172; font-size: 12px; }
 html[data-view="settings"] .cache-word-preview strong, html[data-view="settings"] .cache-generation-summary strong { color: #334155; font-size: 13px; }
 html[data-view="settings"] .cache-word-preview small, html[data-view="settings"] .cache-generation-progress small { color: #7b8796; line-height: 1.5; overflow-wrap: anywhere; }
@@ -2529,7 +2535,7 @@ html[data-view="settings"] .cache-generation-failures { color: #ad4a43 !importan
 html[data-view="settings"] .cache-management-notice { max-width: 760px; margin: 0 auto 12px; color: #596575; font-size: 12px; line-height: 1.5; }
 @media (max-width: 720px) {
   html[data-view="settings"] .cache-generation-summary { align-items: flex-start; flex-direction: column; }
-  html[data-view="settings"] .cache-concurrency-label { margin-left: 0; }
+  html[data-view="settings"] .cache-concurrency-label { margin-left: auto; }
 }
 
 /* Let the selection translation card follow its content and cap only its result scroll area. */
