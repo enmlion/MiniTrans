@@ -890,7 +890,7 @@ html[data-view="settings"] .settings-content-scroll:has(.dictionary-panel.active
 .reading-engine-controls { display: flex; min-width: 0; align-items: center; justify-content: flex-end; gap: 8px; }
 .reading-engine-controls .read-aloud-control { flex-direction: column; align-items: flex-end; }
 .reading-engine-controls .read-aloud-error { max-width: 380px; text-align: right; }
-.reading-engine-select-wrap { width: 220px; min-width: 220px; flex: 0 0 220px; }
+.reading-engine-select-wrap { width: 250px; min-width: 250px; flex: 0 0 250px; }
 .reading-engine-test-button { height: 32px !important; padding-inline: 10px !important; gap: 5px; white-space: nowrap; }
 .reading-engine-test-button > svg { flex: 0 0 auto; }
 .dictionary-sentence-tools { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 12px; padding-top: 10px; border-top: 1px solid rgba(0,0,0,.06); }

@@ -41,19 +41,24 @@ function waitForVoices(): Promise<SpeechSynthesisVoice[]> {
   });
 }
 
-async function systemSpeak(text: string): Promise<void> {
+async function systemSpeak(text: string, stillCurrent: () => boolean): Promise<void> {
   if (!('speechSynthesis' in window)) throw new Error('当前 WebView 不支持系统语音。');
   const synth = window.speechSynthesis;
   synth.cancel();
   const voices = await waitForVoices();
   if (!voices.length) throw new Error('系统未检测到可用语音。');
+  const voiceDetails = voices.map(({ name, lang, localService, default: isDefault }) => ({ name, lang, localService, default: isDefault }));
+  console.info('[MiniTrans TTS] speechSynthesis voices:', voiceDetails);
+  if (!stillCurrent()) return;
 
   const utterance = new SpeechSynthesisUtterance(text.trim());
   const isEnglish = /^[\x00-\x7f\s]*$/u.test(text);
-  const preferredVoice = isEnglish
-    ? voices.find((voice) => /^en(?:-|$)/iu.test(voice.lang))
-    : undefined;
-  const voice = preferredVoice ?? voices.find((item) => item.default) ?? voices[0];
+  const languagePrefix = isEnglish ? 'en' : 'zh';
+  const matchingLanguage = (voice: SpeechSynthesisVoice) => new RegExp(`^${languagePrefix}(?:-|$)`, 'iu').test(voice.lang);
+  const localVoices = voices.filter((voice) => voice.localService);
+  const matchingVoice = localVoices.find(matchingLanguage) ?? voices.find(matchingLanguage);
+  const voice = matchingVoice ?? localVoices.find((item) => item.default) ?? localVoices[0] ?? voices.find((item) => item.default) ?? voices[0];
+  console.info('[MiniTrans TTS] Selected speech voice:', { name: voice.name, lang: voice.lang, localService: voice.localService, default: voice.default });
   utterance.voice = voice;
   utterance.lang = voice.lang || (isEnglish ? 'en-US' : 'zh-CN');
 
@@ -61,8 +66,19 @@ async function systemSpeak(text: string): Promise<void> {
     const startTimer = window.setTimeout(() => reject(new Error('系统语音未能启动，请检查 Windows 语音服务。')), 5000);
     utterance.onstart = () => window.clearTimeout(startTimer);
     utterance.onend = () => { window.clearTimeout(startTimer); resolve(); };
-    utterance.onerror = (event) => { window.clearTimeout(startTimer); reject(new Error(`系统语音播放失败：${event.error || '未知错误'}`)); };
-    synth.speak(utterance);
+    utterance.onerror = (event) => {
+      window.clearTimeout(startTimer);
+      const failure = event.error || '未知错误';
+      if (failure === 'synthesis-failed') {
+        reject(new Error('系统语音合成失败（synthesis-failed）。请检查 Windows 设置中的语音语言包和 Microsoft 离线语音，或切换到 TTS API。'));
+      } else {
+        reject(new Error(`系统语音播放失败：${failure}`));
+      }
+    };
+    window.setTimeout(() => {
+      if (stillCurrent()) synth.speak(utterance);
+      else { window.clearTimeout(startTimer); resolve(); }
+    }, 50);
   });
 }
 
@@ -140,7 +156,8 @@ export default function ReadAloudButton({ text, settings, className, useDraftCon
     }
 
     try {
-      await systemSpeak(text);
+      await systemSpeak(text, () => tokenRef.current === token && token === activeToken);
+      if (tokenRef.current !== activeToken || token !== activeToken) return;
       if (apiFailure) setErrorMessage(`TTS API 失败，已改用系统语音：${apiFailure}`);
     } catch (error) {
       if (tokenRef.current !== activeToken || token !== activeToken) return;
