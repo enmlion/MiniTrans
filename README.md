@@ -46,3 +46,6 @@ Windows 桌面端划词翻译与本地词典工具，基于 **Tauri v2 + Rust + 
 ```bash
 npm install
 npm run build
+```
+
+详细的模块结构、前后端接口、划词与翻译流程、缓存和 Windows 构建说明见 [技术文档](docs/TECHNICAL.md)。

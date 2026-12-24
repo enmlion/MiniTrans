@@ -1,0 +1,263 @@
+# MiniTrans 技术文档
+
+本文说明 MiniTrans 当前代码结构、窗口职责、前后端接口、主要请求流程、缓存位置、配置保存和 Windows 构建方式。文件路径均以仓库根目录为起点。
+
+## 项目概览
+
+MiniTrans 是 Windows 桌面词典与翻译程序。前端使用 React 和 TypeScript，构建工具为 Vite。桌面窗口、系统集成和网络请求由 Tauri v2 与 Rust 实现。前后端通过 Tauri command 和事件通信。
+
+```mermaid
+flowchart LR
+  U[用户输入或系统选区] --> W[React WebView 窗口]
+  W -->|invoke command| T[Tauri Rust 层]
+  T --> R[路由与业务状态]
+  R -->|HTTP SSE / WebSocket| P[翻译与 TTS 服务]
+  R --> D[本地 ECDICT 与 SQLite 缓存]
+  T -->|事件与结果| W
+  S[Windows 鼠标钩子 / UI Automation] --> T
+  T --> X[工具条、翻译弹窗、词典窗口]
+```
+
+## 代码目录
+
+| 路径 | 职责 |
+| --- | --- |
+| `src/App.tsx` | 根据 Tauri 窗口 label 选择工具条、翻译弹窗或词典设置界面，维护应用配置和划词翻译状态 |
+| `src/components/DictionaryTranslation.tsx` | 词典查询、单词与短语结果、中文和英文句子翻译、纠错以及句子快捷工具 |
+| `src/components/ReadAloudButton.tsx` | 系统语音与 TTS API 的统一朗读入口、停止、错误提示和悬停触发 |
+| `src/components/AnimatedMarkdown.tsx` | 译文 Markdown 展示与文字出现效果 |
+| `src/views/SettingsView.tsx` | API、词典、朗读、常规偏好和外观设置界面 |
+| `src/views/ToolbarView.tsx` | 划词后显示的轻量操作条，提供翻译、复制、展开到词典窗口 |
+| `src/styles.css` | 三类窗口的基础样式、布局、滚动、动画与窗口特定样式 |
+| `src/types.ts` | 前端共享配置类型、默认值、API 预设、窗口 label |
+| `src-tauri/src/lib.rs` | Tauri command 注册、应用启动、窗口操作、翻译、词典工具和 TTS 命令 |
+| `src-tauri/src/config.rs` | Rust 配置结构、默认值、验证、迁移和本机 JSON 保存 |
+| `src-tauri/src/translator.rs` | API 请求构造、认证、SSE 解码、服务错误处理和 Youdao 翻译适配 |
+| `src-tauri/src/dictionary.rs` | ECDICT SQLite 读写、导入校验、状态维护以及持久缓存表 |
+| `src-tauri/src/selection.rs` | Windows 鼠标钩子、选区读取、UI Automation 与剪贴板兜底 |
+| `src-tauri/src/tray.rs` | 系统托盘、启停划词、设置入口和退出动作 |
+| `src-tauri/tauri.conf.json` | 应用标识、窗口定义、CSP、安全 capability 和 bundle 配置 |
+| `src-tauri/capabilities/default.json` | 三类窗口可调用的 Tauri 窗口权限 |
+
+## 窗口与启动
+
+### 窗口职责
+
+Tauri 配置中有三个窗口 label。窗口由 Rust 在启动阶段创建，随后按用户操作显示。
+
+| Label | 前端职责 | 行为 |
+| --- | --- | --- |
+| `settings` | 词典主界面和设置页 | 应用启动时显示。词典页和设置页共享此窗口，通过设置侧栏切换 |
+| `translator` | 划词翻译弹窗 | 默认隐藏，收到选区后显示译文并按结果高度调整窗口 |
+| `toolbar` | 划词操作工具条 | 默认隐藏、透明、置顶且不可抢焦点，贴近所选文本显示 |
+
+`src/App.tsx` 通过 `getCurrentWindow().label` 解析当前视图。`settings` 是词典工作区和设置工作区所在窗口，`translator` 是轻量划词翻译卡片，`toolbar` 是按钮工具条。
+
+### 启动顺序
+
+`src-tauri/src/lib.rs::run` 负责注册单实例插件、读取配置、管理 Rust 状态并注册 command。setup 阶段创建窗口、应用图标和系统托盘，展示词典主窗口，然后在后台线程初始化 ECDICT 和 SQLite 连接。划词 hook 在另一个后台线程启动。
+
+托盘创建失败时会记录到启动日志，并让主窗口保留任务栏入口。托盘成功时，托盘菜单可启停划词、打开设置和退出应用。
+
+### 窗口边界
+
+翻译弹窗根据结果 DOM 高度调整窗口，并读取显示器工作区和缩放比例限制尺寸。Rust 的 `clamp_window_to_work_area` 负责最终位置边界修正，避免窗口进入屏幕外或任务栏区域。划词工具条也在显示前按工作区夹取坐标。
+
+## 前后端通信
+
+前端通过 `@tauri-apps/api/core` 的 `invoke` 调用 Rust command，通过 `@tauri-apps/api/event` 监听异步流和窗口事件。长请求使用 `requestId` 识别当前请求，取消 command 会让旧请求退出，前端只接收当前 id 的事件。
+
+### 主要事件
+
+| 事件名 | 发送方 | 接收方 | 用途 |
+| --- | --- | --- | --- |
+| `translation://chunk` | Rust translator | `translator` 窗口 | 划词翻译弹窗流式译文片段 |
+| `minitrans://selection` | Rust 窗口命令 | `translator` 窗口 | 传入选中文本和新会话标记 |
+| `minitrans://toolbar-selection` | Windows selection worker | `toolbar` 窗口 | 新划词到达时重置工具条状态 |
+| `minitrans://dictionary-selection-ready` | Rust 窗口命令 | `settings` 窗口 | 通知词典窗口读取待处理选区 |
+| `dictionary://explanation-chunk` | Rust translator | `settings` 窗口 | AI 词典讲解流式片段 |
+| `dictionary-text-translation://chunk` | Rust translator | `settings` 窗口 | 句子译文流式片段 |
+| `dictionary-expression-correction://result` | Rust command | `settings` 窗口 | 表达纠错结构化结果 |
+| `dictionary-sentence-tool://chunk` | Rust translator | `settings` 窗口 | 语法拆解或写作升级流式片段 |
+| `dictionary://download-progress` | Rust downloader | `settings` 窗口 | ECDICT 下载、校验和安装进度 |
+| `dictionary://status` | Rust 初始化 worker | `settings` 窗口 | ECDICT 与缓存可用状态 |
+| `minitrans://motion-level` | Rust settings command | 前端窗口 | 动效强度即时同步 |
+| `minitrans://loading-style` | Rust settings command | 前端窗口 | 加载动画即时同步 |
+| `minitrans://text-reveal-style` | Rust settings command | 前端窗口 | 译文出现效果即时同步 |
+| `minitrans://reading-typography` | Rust settings command | 前端窗口 | 字体和字号即时同步 |
+
+### Command 分类
+
+全部 command 的注册位置在 `src-tauri/src/lib.rs::run` 的 `generate_handler!`。调用参数以对应 Rust 函数签名为准。
+
+| 分类 | Command |
+| --- | --- |
+| 配置与外观 | `get_config`、`get_reading_engine`、`save_config`、`set_motion_level`、`set_loading_style`、`set_text_reveal_style`、`set_reading_typography` |
+| 词典与下载 | `dictionary_status`、`import_dictionary_db`、`download_import_dictionary`、`cancel_dictionary_download`、`dictionary_lookup_local`、`dictionary_lookup`、`dictionary_explain`、`cancel_dictionary_explanation` |
+| 句子功能 | `translate_dictionary_text`、`cancel_dictionary_text_translation`、`check_english_expression`、`cancel_english_expression_check`、`run_sentence_tool`、`cancel_sentence_tool` |
+| TTS | `synthesize_speech` |
+| 划词与窗口 | `get_toolbar_selection`、`show_dictionary_with_selection`、`take_dictionary_selection`、`show_main_window`、`show_translation_window`、`hide_main_window`、`minimize_window`、`show_settings_window`、`hide_window`、`set_translation_pinned`、`resize_translation_window` |
+| 通用翻译 | `translate`、`cancel_translation`、`fetch_models` |
+
+## 划词流程
+
+Windows 版本在 `selection.rs` 启动 `WH_MOUSE_LL` 低级鼠标 hook。hook 回调只记录按下和抬起的位置、时间、窗口归属、手势序号及明显的非文本操作光标状态，耗时读取交给 worker 线程。
+
+worker 先判断拖选位移是否达到 6px，或两次点击是否符合系统双击间隔和范围。它会跳过 MiniTrans 自身窗口、非客户区、截图和窗口操作光标，并在真正读取前确认目标窗口仍处于前台。
+
+选区读取按以下顺序进行：
+
+1. 后台线程初始化 COM 多线程单元和 UI Automation。
+2. 通过 focused element 的 `TextPattern.GetSelection()` 读取目标应用的选区。
+3. UI Automation 不支持或没有选区时，才尝试模拟 `Ctrl+C`。
+4. Ctrl+C 兜底先备份剪贴板格式和序列号。目标进程黑名单会跳过模拟键盘输入，覆盖 Windows Terminal、cmd、PowerShell 和系统截图工具。
+5. 仅检测到目标应用写入新剪贴板内容时才读取文本。退出路径中的 RAII guard 尝试恢复旧剪贴板内容，并避免覆盖之后由其他应用创建的新剪贴板内容。
+
+选中文本保存在 Rust pending selection 状态中。worker 通知 `toolbar` 窗口刷新并显示工具条。工具条的「翻译」调用 `show_translation_window`，Rust 隐藏工具条、显示翻译弹窗并发出 `minitrans://selection`。工具条的「展开」调用 `show_dictionary_with_selection`，Rust 将文本交给词典主窗口处理。
+
+## 翻译与词典路由
+
+### 翻译服务适配
+
+`config::ApiMode` 当前包含 OpenAI Chat Completions、OpenAI Responses、Claude Messages、Gemini 和 Youdao。前三类模型协议使用 SSE 流，Gemini 也由统一的 SSE 读取器处理。Youdao 使用独立的非流式签名请求。
+
+`translator.rs` 负责请求体和认证方式：
+
+| 模式 | 请求认证 | 译文解析 |
+| --- | --- | --- |
+| OpenAI Chat | Bearer API Key | `choices[0].delta.content` |
+| OpenAI Responses | Bearer API Key | `response.output_text.delta` |
+| Claude Messages | `x-api-key` 和 `anthropic-version` | text content block 事件 |
+| Gemini | `x-goog-api-key` | candidate content parts，过滤 thought 内容 |
+| Youdao | 应用 ID、应用密钥和签名 | 独立 JSON 响应 |
+
+SSE 解码器处理分块 UTF-8、多个 `data:` 行和结束标记。网络错误不会输出密钥。接口返回的结构化错误会先提取有限长度的错误文本，并将保存的密钥替换为隐藏标记。
+
+### 词典页路由
+
+`DictionaryTranslation.tsx` 根据文本字符、长度和句子结构选择结果类型：
+
+- 英文单词和英文短语使用 ECDICT 本地查询，并可按配置显示 AI 讲解。
+- 中文短词或短语使用中译英核心词卡和 AI 讲解结构，不拼接 ECDICT 的英文词形。
+- 英文句子进入翻译卡，提供风格切换、表达纠错、语法拆解和写作升级入口。
+- 中文句子进入纯翻译卡，不渲染英文词典音标和词形信息。
+
+难度设置为普通、小学、初中、高中或大学。它影响词典提示词和讲解深度。纠错只对英文表达候选执行。语法拆解仅接受英文句子，写作升级接受中英文句子。
+
+句子翻译风格有通用、口语化、专业的和友好的。切换风格会重新计算译文。语法拆解和写作升级由用户手动触发，不随普通翻译自动调用。
+
+### 通用划词翻译
+
+`translate` command 接收原文、请求 id、目标语言、是否强制句子翻译以及是否强制刷新。默认先查持久缓存，命中时直接返回 `{ text, cached: true }`。未命中则经 `translator::translate` 请求远程服务，成功得到非空译文后写入缓存，并返回 `cached: false`。强制刷新跳过读取并覆盖写入缓存。
+
+## 本地词库与缓存
+
+ECDICT 数据库和缓存数据库分别管理。ECDICT 以只读方式打开，MiniTrans 将查询结果解析成前端所需词头、释义、音标、词形和标签字段。通过设置页可以导入本地 `.db` / `.sqlite` 文件，也可以下载 ECDICT ZIP，解压后验证数据库并替换安装。
+
+SQLite 缓存文件名为 `minitrans-cache.sqlite`，创建在 Tauri `app_local_data_dir()/dictionary/` 中。表 `ai_explanations` 保存缓存 key、查询文本、响应文本和更新时间。当前写入此表的请求包括：
+
+- AI 词典讲解。key 包含 API 模式、目标语言、难度、模型、endpoint 和规范化查询。
+- 划词翻译。key 使用 `translate:v1:auto:` 前缀，并纳入目标语言、请求模式、provider/model、endpoint、提示词和 trim 后原文的摘要。
+- 语法拆解和写作升级。两种工具使用各自的工具标识和难度参与 key。
+
+词典基本查询来自 ECDICT 数据库，不通过上述 AI 缓存保存。词典页句子译文另有前端内存缓存，按原文、方向、目标语言、风格和模型区分，最多保留 100 项，应用退出后不保留。
+
+TTS 音频缓存是独立的 MP3 文件，放在 Tauri `app_cache_dir()/tts/`。缓存摘要纳入文本、模型、音色、语速和 endpoint。它与 SQLite AI 缓存分开。
+
+## 朗读与 TTS
+
+所有喇叭入口复用 `ReadAloudButton.tsx`。系统离线模式使用 WebView `speechSynthesis`，等待可用音色列表，按英音或美音选择语言相符的语音，并将全局速度映射到 utterance rate。中文文本优先选中文系统语音。
+
+TTS API 模式由 Rust 后端代理，不让前端直接向 TTS 服务发送 API Key。后端按 Base URL 识别协议：
+
+- 普通兼容服务使用 HTTP POST `/v1/audio/speech`，以 MP3 字节返回。
+- `aliyuncs.com` Host 使用 DashScope WebSocket `/api-ws/v1/inference`，按 run-task、task-started、continue-task、finish-task 和 task-finished 的顺序执行。文本和音频 Binary 帧由 Rust 处理，连接和读取设置 15 秒超时。
+
+音频字节在前端转为 Blob URL 播放，播放结束或失败时释放 URL。开始新朗读或再次点击停止时会停止当前 Audio 和系统语音队列。TTS 请求失败会显示提示，不会将 TTS API 错误静默切到系统语音。
+
+常规偏好保存美音音色 ID、英音音色 ID、发音偏好、速度、自动发音和悬停发音。英音 ID 为空时回退到美音 ID。悬停发音在指针停留超过 200ms 后触发，离开按钮时清理等待定时器。
+
+## 配置与本机数据
+
+`AppConfig` 在 Rust 和前端 `TranslationConfig` 中各有一份序列化契约。Rust 通过 `serde(rename_all = "camelCase")` 与前端字段名对齐。新字段应同步更新 Rust 结构、前端类型、默认配置、加载映射和保存 payload。
+
+Windows 配置文件路径为 `%LOCALAPPDATA%\MiniTrans\config.json`。配置以 JSON 保存，包括 API 地址、模型、用户偏好和 API Key 字段。密钥不会硬编码在源代码中。翻译和 TTS 网络请求由 Rust 发出，保存配置前会校验 endpoint 和选项。
+
+配置文件是普通 JSON 序列化，应用没有增加密钥加密层。它保存在当前 Windows 用户的 LocalAppData 下。需要保护配置内容时，应按本机账户和文件系统权限管理该目录。
+
+其他数据位置由 Tauri path resolver 决定：
+
+| 数据 | 路径 |
+| --- | --- |
+| ECDICT 和 SQLite 缓存 | `app_local_data_dir()/dictionary/ecdict.db` 与 `app_local_data_dir()/dictionary/minitrans-cache.sqlite` |
+| TTS MP3 缓存 | `app_cache_dir()/tts/` |
+| 启动诊断日志 | `%LOCALAPPDATA%\MiniTrans\startup.log` |
+| WebView2 用户数据 | 启动时选出的可写 WebView2 数据目录 |
+
+WebView2 路径会尝试应用本地数据、系统临时目录和 exe 同级目录等候选位置。启动日志记录阶段、窗口创建、hook 和托盘初始化结果，不应写入 API Key。
+
+## 安全与权限
+
+前端 invoke 仅来自 MiniTrans 自己创建的 Tauri WebView。`capabilities/default.json` 只匹配 `translator`、`toolbar` 和 `settings` 窗口，并开放所需窗口操作权限。CSP 允许本地 IPC 和 Blob 音频播放。
+
+远程主 API 地址要求 HTTPS，本机回环地址允许 HTTP。URL 中不允许用户名、密码、片段或常见密钥 query 参数。API Key 放入独立配置字段，不拼入 API URL。TTS API Key 也经 Rust 后端使用。调试和提交前不要把本机 `config.json` 或数据库文件加入版本控制。
+
+Windows 选区的模拟 Ctrl+C 仅用于 UI Automation 无法取到文本时的兜底。系统终端、命令行 shell 和截图工具位于兜底黑名单中。剪贴板快照包括可复制的全局内存格式和位图，恢复时检查序列号和所有者，尽量避免覆盖用户后续复制操作。
+
+## 开发与构建
+
+### 前端
+
+仓库根目录运行：
+
+```powershell
+npm install
+npm run build
+```
+
+`npm run build` 先执行 `tsc -b`，再执行 Vite production build，输出到 `dist/`。
+
+### Rust 检查
+
+```powershell
+cd src-tauri
+cargo fmt --check
+cargo check --locked
+```
+
+Windows Release 示例：
+
+```powershell
+cd D:\MiniTrans
+npm run build
+cd src-tauri
+$env:CARGO_TARGET_DIR = 'C:\MiniTransCargoTarget'
+cargo build --release --locked
+```
+
+将 `C:\MiniTransCargoTarget\release\minitrans.exe` 复制到项目的 `src-tauri\target\release\minitrans.exe` 可更新工作区部署 exe。发布安装包需要安装并使用 Tauri CLI，以及相应 NSIS 或 WiX 工具。当前 `package.json` 没有定义 Tauri CLI script。
+
+### 测试
+
+Rust 单元测试位于各模块的 `#[cfg(test)]` 部分。可在 `src-tauri` 目录运行 `cargo test --locked`。测试覆盖配置迁移、API 响应解码、缓存 key、词典解析和 TTS/窗口辅助逻辑。前端构建包含 TypeScript 项目检查。
+
+## 排查建议
+
+| 现象 | 先检查 |
+| --- | --- |
+| 没有显示划词工具条 | 设置中的「显示划词工具条」、托盘暂停状态、目标窗口是否在剪贴板兜底黑名单，以及 UI Automation 是否能读到选区 |
+| 翻译请求失败 | API 模式、API Host、API Path、模型、密钥和 endpoint HTTPS 校验。可查看 `%LOCALAPPDATA%\MiniTrans\startup.log` 的无密钥诊断记录 |
+| 词典单词没有本地结果 | 设置页 ECDICT 状态、`ecdict.db` 是否成功导入以及数据库表结构 |
+| TTS 没有声音 | 朗读引擎、TTS Base URL、模型、音色、API Key、系统语音语言包以及 WebView2 可用语音列表 |
+| 窗口内容或边界异常 | 浏览器缩放、显示器 DPI、工作区尺寸和 `resize_translation_window` / `clamp_window_to_work_area` 相关逻辑 |
+
+## 关键实现入口
+
+- 应用初始化和 command 注册：`src-tauri/src/lib.rs::run`
+- 配置读写和校验：`src-tauri/src/config.rs::load`、`ConfigState::save`
+- provider HTTP/SSE 适配：`src-tauri/src/translator.rs::translate_to_inner`
+- 划词 hook 和工作线程：`src-tauri/src/selection.rs::mouse_hook`、`selection_worker`
+- ECDICT 与 SQLite 缓存：`src-tauri/src/dictionary.rs::DictionaryState`
+- 主窗口翻译弹窗请求：`src/App.tsx::translate`
+- 词典查询、路由和句子工具：`src/components/DictionaryTranslation.tsx::search`
+- 朗读控制器：`src/components/ReadAloudButton.tsx`
