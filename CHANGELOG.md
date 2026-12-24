@@ -286,3 +286,8 @@
 - 复制成功反馈缩短为 1.2 秒；展开按钮增加延迟 300ms 的悬停提示。
 - 为提示预留透明窗口空间，并按胶囊实际位置调整选区上方 8px 定位和顶部空间不足时的下方翻转。
 - Windows Release 构建成功并部署至 `src-tauri/target/release/minitrans.exe`；部署文件与 C 盘 Cargo Release 产物 SHA-256 一致。
+
+### 划词胶囊宽度修复
+- 移除最外层工具栏容器错误的 36px flex 基准宽度，改为按三个操作的内容宽度展开，并保持单行包裹，修复白色背景缩成小圆的问题。
+- 保留 Tauri 窗口透明边距、胶囊上方/下方 8px 定位及现有翻译卡片动态高度和工作区边界逻辑。
+- TypeScript/Vite 构建、Windows `cargo check` 和 Release 构建通过；新 exe 已部署，SHA-256 与 C 盘 Release 产物一致。
