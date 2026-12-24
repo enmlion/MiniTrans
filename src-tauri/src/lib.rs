@@ -683,6 +683,13 @@ struct DictionaryExplanationResult {
     cached: bool,
 }
 
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TranslationResult {
+    text: String,
+    cached: bool,
+}
+
 #[tauri::command]
 fn dictionary_status(
     state: State<'_, dictionary::DictionaryState>,
@@ -1727,7 +1734,7 @@ async fn translate(
     target_language: Option<String>,
     force_sentence_translation: Option<bool>,
     force_refresh: Option<bool>,
-) -> Result<String, String> {
+) -> Result<TranslationResult, String> {
     let cancelled = translation.begin(request_id);
     let mut config = state.get();
     if let Some(target) = target_language.filter(|target| {
@@ -1746,7 +1753,10 @@ async fn translate(
     let (cache_key, cache_query) = translation_cache_key(&config, &text, force_sentence);
     if let Some(cached) = cached_translation(&dictionary, &cache_key, force_refresh)? {
         translation.finish(request_id);
-        return Ok(cached);
+        return Ok(TranslationResult {
+            text: cached,
+            cached: true,
+        });
     }
     let translation_future = translator::translate(&app, &config, text, request_id);
     let cancellation_future = wait_for_cancellation(cancelled);
@@ -1764,7 +1774,10 @@ async fn translate(
             }
         }
     }
-    result
+    result.map(|text| TranslationResult {
+        text,
+        cached: false,
+    })
 }
 
 #[tauri::command]

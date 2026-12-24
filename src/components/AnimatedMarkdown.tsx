@@ -63,12 +63,23 @@ function makeRevealPlugin(previousText: React.MutableRefObject<string>): Pluggab
 
 export function ScrambledText({ text, motion }: { text: string; motion: MotionLevel }) {
   const [display, setDisplay] = useState(text);
+  const elementRef = useRef<HTMLSpanElement>(null);
   useEffect(() => {
     if (motion === 'off' || text.length === 0) {
       setDisplay(text);
       return;
     }
-    const glyphs = ['文', 'A', 'あ', '한', 'α'];
+    const context = document.createElement('canvas').getContext('2d');
+    if (context && elementRef.current) context.font = getComputedStyle(elementRef.current).font;
+    const glyphs = Array.from('ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789');
+    const widths = new Map(glyphs.map((glyph) => [glyph, context?.measureText(glyph).width ?? 0]));
+    const originalGlyphs = Array.from(text);
+    const scramble = (character: string) => {
+      if (!/^[A-Za-z0-9]$/.test(character) || !context) return character;
+      const width = context.measureText(character).width;
+      const matches = glyphs.filter((glyph) => glyph !== character && Math.abs((widths.get(glyph) ?? Infinity) - width) <= 0.15);
+      return matches.length ? matches[Math.floor(Math.random() * matches.length)] : character;
+    };
     const duration = motion === 'high' ? 550 : motion === 'low' ? 380 : 480;
     const frameInterval = motion === 'high' ? 60 : motion === 'low' ? 45 : 50;
     const started = performance.now();
@@ -79,12 +90,12 @@ export function ScrambledText({ text, motion }: { text: string; motion: MotionLe
         window.clearInterval(timer);
         return;
       }
-      const settled = Math.floor((elapsed / duration) * Array.from(text).length);
-      setDisplay(Array.from(text).map((character, index) => index < settled ? character : glyphs[Math.floor(Math.random() * glyphs.length)]).join(''));
+      const settled = Math.floor((elapsed / duration) * originalGlyphs.length);
+      setDisplay(originalGlyphs.map((character, index) => index < settled ? character : scramble(character)).join(''));
     }, frameInterval);
     return () => window.clearInterval(timer);
   }, [text, motion]);
-  return <span className="text-reveal-new text-reveal-scramble">{display}</span>;
+  return <span ref={elementRef} className="text-reveal-new text-reveal-scramble">{display}</span>;
 }
 
 export default function AnimatedMarkdown({ text, style, motion }: { text: string; style: TextRevealStyle; motion: MotionLevel }) {
@@ -99,7 +110,6 @@ export default function AnimatedMarkdown({ text, style, motion }: { text: string
     span: ({ children, className, node: _node, ...props }) => {
       if (className?.split(' ').includes('text-reveal-new')) {
         if (style === 'scramble' && typeof children === 'string') return <ScrambledText text={children} motion={motion} />;
-        if (style === 'slide') return <span className="text-reveal-clip"><span {...props} className="text-reveal-new text-reveal-slide">{children}</span></span>;
         return <span {...props} className={`text-reveal-new text-reveal-${style}`}>{children}</span>;
       }
       return <span {...props} className={className}>{children}</span>;

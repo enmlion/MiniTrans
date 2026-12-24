@@ -14,6 +14,7 @@ import { Separator } from './components/ui/separator';
 import { DEFAULT_CONFIG, LANGUAGE_OPTIONS, splitLegacyEndpoint, WINDOW_LABELS, type ApiMode, type ApiProfile, type DictionaryAiMode, type DictionaryDifficulty, type LoadingStyle, type MotionLevel, type ReadingEngine, type ReadingFontFamily, type TextRevealStyle, type ViewName } from './types';
 
 type NativeConfig = { apiUrl?: string; apiMode: ApiMode; apiHost: string; apiPath: string; apiKey: string; youdaoAppKey: string; youdaoSecret: string; model: string; targetLanguage: string; enabled: boolean; apiProfiles: Partial<Record<ApiMode, ApiProfile>>; systemPrompt?: string; motionLevel?: MotionLevel; loadingStyle?: LoadingStyle; textRevealStyle?: TextRevealStyle; fontFamily?: ReadingFontFamily; fontSize?: 14 | 15 | 16 | 18 | 20; dictionaryAiMode?: DictionaryAiMode; dictionaryDifficulty?: DictionaryDifficulty; readingEngine?: ReadingEngine; ttsBaseUrl?: string; ttsApiKey?: string; ttsModel?: string; ttsVoice?: string };
+type TranslationResponse = { text: string; cached: boolean };
 
 const READING_FONT_STACKS: Record<ReadingFontFamily, string> = {
   harmony: '"HarmonyOS Sans SC", "HarmonyOS Sans", "Microsoft YaHei UI", sans-serif',
@@ -97,6 +98,7 @@ function App() {
   const [configReady, setConfigReady] = useState(false);
   const [draft, setDraft] = useState('');
   const [translation, setTranslation] = useState('');
+  const [translationCached, setTranslationCached] = useState<boolean | null>(null);
   const [busy, setBusy] = useState(false);
   const [copied, setCopied] = useState(false);
   const [saved, setSaved] = useState(false);
@@ -130,9 +132,9 @@ function App() {
       const selectors = ['.lookup-header', '.lookup-language-bar', '.lookup-footer', ':scope > [role="separator"]'];
       const chrome = selectors.reduce((total, selector) => {
         const node = card.querySelector<HTMLElement>(selector);
-        return total + (node ? node.getBoundingClientRect().height : 0);
+        return total + (node ? node.offsetHeight : 0);
       }, 2);
-      const sourceHeight = sourceElement ? Math.min(sourceElement.getBoundingClientRect().height, 60) : 0;
+      const sourceHeight = sourceElement ? Math.min(sourceElement.offsetHeight, 60) : 0;
       return Math.ceil(chrome + sourceHeight);
     };
     const resize = () => {
@@ -141,7 +143,7 @@ function App() {
       const maxResultHeight = Math.max(0, maxHeight - chromeHeight);
       card.style.setProperty('--translation-result-max-height', `${maxResultHeight}px`);
       scrollElement.dataset.overflow = element.scrollHeight > maxResultHeight + 1 ? 'true' : 'false';
-      const actualHeight = Math.ceil(card.getBoundingClientRect().height);
+      const actualHeight = card.offsetHeight;
       const minimumHeight = Math.min(140, maxHeight);
       latestHeight.current = Math.min(maxHeight, Math.max(minimumHeight, actualHeight));
       const nextHeight = latestHeight.current;
@@ -179,6 +181,8 @@ function App() {
     observer.observe(element);
     observer.observe(card);
     if (sourceElement) observer.observe(sourceElement);
+    element.addEventListener('animationend', resize, true);
+    element.addEventListener('transitionend', resize, true);
     const mutationObserver = new MutationObserver(resize);
     mutationObserver.observe(element, { childList: true, subtree: true, characterData: true });
     if (sourceElement) {
@@ -190,6 +194,8 @@ function App() {
       unlistenScale?.();
       observer.disconnect();
       mutationObserver.disconnect();
+      element.removeEventListener('animationend', resize, true);
+      element.removeEventListener('transitionend', resize, true);
       if (resizeTimer.current !== null) window.clearTimeout(resizeTimer.current);
       resizeTimer.current = null;
     };
@@ -233,6 +239,7 @@ function App() {
     const unlistenChunk = listen<{ text: string; request_id: number }>('translation://chunk', ({ payload }) => {
       if (disposed || requestId.current !== payload.request_id) return;
       if (payload.text) {
+        setTranslationCached(false);
         streamedText.current += payload.text;
         if (streamFlushTimer.current === null) {
           const chunkRequestId = payload.request_id;
@@ -266,18 +273,19 @@ function App() {
       resizeTimer.current = null;
     }
     void invoke('resize_translation_window', { height: 180 }).catch(() => {});
-    setBusy(true); streamedText.current = ''; setTranslation(''); setNotice('');
+    setBusy(true); streamedText.current = ''; setTranslation(''); setTranslationCached(null); setNotice('');
     try {
-      const result = await invoke<string>('translate', { text: source, requestId: id, targetLanguage, forceSentenceTranslation, forceRefresh });
+      const result = await invoke<TranslationResponse>('translate', { text: source, requestId: id, targetLanguage, forceSentenceTranslation, forceRefresh });
       if (requestId.current === id) {
         if (streamFlushTimer.current !== null) {
           window.clearTimeout(streamFlushTimer.current);
           streamFlushTimer.current = null;
         }
-        setTranslation(result);
+        setTranslation(result.text);
+        setTranslationCached(result.cached);
       }
     } catch (error) {
-      if (requestId.current === id) setNotice(String(error));
+      if (requestId.current === id) { setNotice(String(error)); setTranslationCached(null); }
     } finally {
       if (requestId.current === id) {
         if (streamFlushTimer.current !== null) {
@@ -371,6 +379,7 @@ function App() {
     <CardContent className="lookup-content"><section ref={resultScrollRef} className="lookup-result-scroll" aria-label="译文" aria-busy={busy} data-waiting={busy && !translation ? 'true' : 'false'}><div ref={resultRef} className="lookup-result-content">{translation ? <div className="translation-output"><AnimatedMarkdown key={`${requestId.current}:${activeTextRevealStyle}`} text={translation} style={activeTextRevealStyle} motion={activeMotion} /></div> : (busy ? <TranslationLoading /> : notice ? '' : '选中文字后点击「翻译」')}{notice && <span role="status">{notice}</span>}</div></section></CardContent>
     <Separator />
     <footer className="lookup-footer"><span>{busy ? <><LoaderCircle size={14} className="spin" /> 翻译中</> : translation && <ReadAloudButton text={translation} settings={config} />}</span><div>
+      {translationCached !== null && <span className="lookup-cache-status" aria-live="polite">{translationCached ? '已缓存' : '在线'}</span>}
       <Button variant="ghost" size="icon" title="复制译文" aria-label="复制译文" disabled={!translation} onClick={async () => { try { await navigator.clipboard.writeText(translation); setCopied(true); window.setTimeout(() => setCopied(false), 1400); } catch { setNotice('复制失败，请手动选择译文'); } }}>{copied ? <Check size={16} /> : <Copy size={16} />}</Button>
       <Button variant="ghost" size="icon" title="重新翻译" aria-label="重新翻译" disabled={busy || !draft} onClick={() => void translate(draft, selectedTargetLanguage.current, isSentenceSelection(draft), true)}><RotateCw size={16} /></Button>
     </div></footer>
