@@ -1389,11 +1389,18 @@ async fn synthesize_speech(
     api_key: Option<String>,
     model: Option<String>,
     voice: Option<String>,
+    rate: Option<f32>,
 ) -> Result<SynthesizedAudio, String> {
     let config = config_state.get();
     let api_key = api_key.unwrap_or(config.tts_api_key);
     let mut model = model.unwrap_or(config.tts_model);
-    let mut voice = voice.unwrap_or(config.tts_voice);
+    let configured_voice = if config.tts_accent == "uk" && !config.tts_voice_uk.trim().is_empty() {
+        config.tts_voice_uk.clone()
+    } else {
+        config.tts_voice_us.clone()
+    };
+    let mut voice = voice.unwrap_or(configured_voice);
+    let rate = rate.unwrap_or(config.tts_rate);
     let base_url = base_url.unwrap_or(config.tts_base_url);
     let dashscope = base_url.to_ascii_lowercase().contains("aliyuncs.com");
     if dashscope {
@@ -1418,12 +1425,17 @@ async fn synthesize_speech(
     if text.trim().is_empty() {
         return Err("朗读文本为空。".into());
     }
+    if ![0.5_f32, 1.0, 1.5].contains(&rate) {
+        return Err("发音速度选项无效。".into());
+    }
     let mut digest = Sha256::new();
     digest.update(text.trim().as_bytes());
     digest.update(b"\0");
     digest.update(model.trim().as_bytes());
     digest.update(b"\0");
     digest.update(voice.trim().as_bytes());
+    digest.update(b"\0");
+    digest.update(format!("{rate:.1}").as_bytes());
     digest.update(b"\0");
     digest.update(endpoint.as_bytes());
     let cache_name = format!("{:x}.mp3", digest.finalize());
@@ -1445,6 +1457,7 @@ async fn synthesize_speech(
             api_key.trim(),
             model.trim(),
             voice.trim(),
+            rate,
             text.trim(),
         )
         .await
@@ -1467,6 +1480,7 @@ async fn synthesize_speech(
                 "model": model.trim(),
                 "voice": voice.trim(),
                 "input": text.trim(),
+                "speed": rate,
                 "response_format": "mp3"
             }))
             .send()
@@ -1598,6 +1612,7 @@ async fn dashscope_synthesize(
     api_key: &str,
     model: &str,
     voice: &str,
+    rate: f32,
     text: &str,
 ) -> Result<Vec<u8>, String> {
     use tokio_tungstenite::tungstenite::{
@@ -1634,7 +1649,7 @@ async fn dashscope_synthesize(
                 "task": "tts",
                 "function": "SpeechSynthesizer",
                 "model": model,
-                "parameters": { "text_type": "PlainText", "voice": voice, "format": "mp3", "sample_rate": 22050 },
+                "parameters": { "text_type": "PlainText", "voice": voice, "format": "mp3", "sample_rate": 22050, "rate": rate },
                 "input": {}
             }
         }),

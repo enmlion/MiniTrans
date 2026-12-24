@@ -55,6 +55,18 @@ pub struct AppConfig {
     pub tts_model: String,
     #[serde(default = "default_tts_voice")]
     pub tts_voice: String,
+    #[serde(default = "default_tts_voice_us")]
+    pub tts_voice_us: String,
+    #[serde(default)]
+    pub tts_voice_uk: String,
+    #[serde(default = "default_tts_accent")]
+    pub tts_accent: String,
+    #[serde(default = "default_tts_rate")]
+    pub tts_rate: f32,
+    #[serde(default)]
+    pub tts_auto_pronounce: bool,
+    #[serde(default)]
+    pub tts_hover_pronounce: bool,
 }
 
 pub fn default_reading_engine() -> String {
@@ -71,6 +83,18 @@ pub fn default_tts_model() -> String {
 
 pub fn default_tts_voice() -> String {
     "alloy".into()
+}
+
+pub fn default_tts_voice_us() -> String {
+    "Beth_v3.1".into()
+}
+
+pub fn default_tts_accent() -> String {
+    "us".into()
+}
+
+pub fn default_tts_rate() -> f32 {
+    1.0
 }
 
 pub fn normalize_tts_base_url(value: &str) -> Result<String, String> {
@@ -182,6 +206,12 @@ impl Default for AppConfig {
             tts_api_key: String::new(),
             tts_model: default_tts_model(),
             tts_voice: default_tts_voice(),
+            tts_voice_us: default_tts_voice_us(),
+            tts_voice_uk: String::new(),
+            tts_accent: default_tts_accent(),
+            tts_rate: default_tts_rate(),
+            tts_auto_pronounce: false,
+            tts_hover_pronounce: false,
         }
     }
 }
@@ -357,9 +387,16 @@ impl ConfigState {
         if !matches!(config.reading_engine.as_str(), "system" | "tts-api") {
             return Err(invalid("朗读引擎选项无效。".to_string()));
         }
-        if config.tts_model.trim().is_empty() || config.tts_voice.trim().is_empty() {
+        if config.tts_model.trim().is_empty() || config.tts_voice_us.trim().is_empty() {
             return Err(invalid("请填写 TTS 模型名称和音色。".to_string()));
         }
+        if !matches!(config.tts_accent.as_str(), "uk" | "us") {
+            return Err(invalid("默认发音选项无效。".to_string()));
+        }
+        if ![0.5_f32, 1.0, 1.5].contains(&config.tts_rate) {
+            return Err(invalid("发音速度选项无效。".to_string()));
+        }
+        config.tts_voice = config.tts_voice_us.clone();
         config.tts_base_url = normalize_tts_base_url(&config.tts_base_url).map_err(invalid)?;
         if config.api_host.trim().is_empty() {
             return Err(invalid("请填写 API 主机。".to_string()));
@@ -402,10 +439,18 @@ fn path() -> Option<PathBuf> {
 }
 
 pub fn load() -> AppConfig {
-    let mut config: AppConfig = path()
-        .and_then(|path| fs::read(path).ok())
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+    let stored_bytes = path().and_then(|path| fs::read(path).ok());
+    let has_voice_us = stored_bytes
+        .as_deref()
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(bytes).ok())
+        .is_some_and(|value| value.get("ttsVoiceUs").is_some());
+    let mut config: AppConfig = stored_bytes
+        .as_deref()
+        .and_then(|bytes| serde_json::from_slice(bytes).ok())
         .unwrap_or_default();
+    if !has_voice_us && !config.tts_voice.trim().is_empty() && config.tts_voice != "alloy" {
+        config.tts_voice_us = config.tts_voice.clone();
+    }
     if config.system_prompt == legacy_default_system_prompt() {
         config.system_prompt = default_system_prompt();
     }

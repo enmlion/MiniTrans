@@ -2,9 +2,9 @@ import { useEffect, useRef, useState } from 'react';
 import { Volume2 } from 'lucide-react';
 import { invoke } from '@tauri-apps/api/core';
 import { Button } from '@/components/ui/button';
-import type { ReadingEngine } from '@/types';
+import type { PronunciationAccent, PronunciationRate, ReadingEngine } from '@/types';
 
-type ReadingSettings = { readingEngine: ReadingEngine; ttsBaseUrl: string; ttsApiKey: string; ttsModel: string; ttsVoice: string };
+type ReadingSettings = { readingEngine: ReadingEngine; ttsBaseUrl: string; ttsApiKey: string; ttsModel: string; ttsVoiceUs: string; ttsVoiceUk: string; ttsAccent: PronunciationAccent; ttsRate: PronunciationRate; ttsAutoPronounce: boolean; ttsHoverPronounce: boolean };
 
 let activeAudio: HTMLAudioElement | null = null;
 let activeObjectUrl: string | null = null;
@@ -46,7 +46,7 @@ function waitForVoices(): Promise<SpeechSynthesisVoice[]> {
   });
 }
 
-async function systemSpeak(text: string, stillCurrent: () => boolean): Promise<void> {
+async function systemSpeak(text: string, rate: PronunciationRate, accent: PronunciationAccent, stillCurrent: () => boolean): Promise<void> {
   if (!('speechSynthesis' in window)) throw new Error('当前 WebView 不支持系统语音。');
   const synth = window.speechSynthesis;
   synth.cancel();
@@ -58,14 +58,16 @@ async function systemSpeak(text: string, stillCurrent: () => boolean): Promise<v
 
   const utterance = new SpeechSynthesisUtterance(text.trim());
   const isEnglish = /^[\x00-\x7f\s]*$/u.test(text);
-  const languagePrefix = isEnglish ? 'en' : 'zh';
-  const matchingLanguage = (voice: SpeechSynthesisVoice) => new RegExp(`^${languagePrefix}(?:-|$)`, 'iu').test(voice.lang);
+  const localePrefix = isEnglish ? accent === 'uk' ? 'en-gb' : 'en-us' : 'zh';
+  const matchingLanguage = (voice: SpeechSynthesisVoice) => voice.lang.toLowerCase().startsWith(localePrefix);
+  const fallbackLanguage = (voice: SpeechSynthesisVoice) => isEnglish ? /^en(?:-|$)/iu.test(voice.lang) : /^zh(?:-|$)/iu.test(voice.lang);
   const localVoices = voices.filter((voice) => voice.localService);
-  const matchingVoice = localVoices.find(matchingLanguage) ?? voices.find(matchingLanguage);
+  const matchingVoice = localVoices.find(matchingLanguage) ?? voices.find(matchingLanguage) ?? localVoices.find(fallbackLanguage) ?? voices.find(fallbackLanguage);
   const voice = matchingVoice ?? localVoices.find((item) => item.default) ?? localVoices[0] ?? voices.find((item) => item.default) ?? voices[0];
   console.info('[MiniTrans TTS] Selected speech voice:', { name: voice.name, lang: voice.lang, localService: voice.localService, default: voice.default });
   utterance.voice = voice;
   utterance.lang = voice.lang || (isEnglish ? 'en-US' : 'zh-CN');
+  utterance.rate = rate;
 
   await new Promise<void>((resolve, reject) => {
     const startTimer = window.setTimeout(() => reject(new Error('系统语音未能启动，请检查 Windows 语音服务。')), 5000);
@@ -113,20 +115,24 @@ function playAudio(bytes: number[], mimeType: string): Promise<void> {
   });
 }
 
-export default function ReadAloudButton({ text, settings, className, useDraftConfig = false, buttonLabel, onErrorChange, showInlineError = true }: { text: string; settings: ReadingSettings; className?: string; useDraftConfig?: boolean; buttonLabel?: string; onErrorChange?: (message: string) => void; showInlineError?: boolean }) {
+export default function ReadAloudButton({ text, settings, className, useDraftConfig = false, buttonLabel, onErrorChange, showInlineError = true, autoPlayToken, onAutoPlay }: { text: string; settings: ReadingSettings; className?: string; useDraftConfig?: boolean; buttonLabel?: string; onErrorChange?: (message: string) => void; showInlineError?: boolean; autoPlayToken?: number; onAutoPlay?: (token: number) => void }) {
   const [playing, setPlaying] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
   const tokenRef = useRef(0);
+  const hoverTimerRef = useRef<number | null>(null);
+  const hoverPlayedRef = useRef(false);
+  const autoStartedTokenRef = useRef<number | null>(null);
   const updateError = (message: string) => {
     setErrorMessage(message);
     onErrorChange?.(message);
   };
   useEffect(() => () => {
+    if (hoverTimerRef.current !== null) window.clearTimeout(hoverTimerRef.current);
     if (tokenRef.current === activeToken) stopReading();
   }, []);
   useEffect(() => {
     updateError('');
-  }, [settings.readingEngine, settings.ttsBaseUrl, settings.ttsApiKey, settings.ttsModel, settings.ttsVoice]);
+  }, [settings.readingEngine, settings.ttsBaseUrl, settings.ttsApiKey, settings.ttsModel, settings.ttsVoiceUs, settings.ttsVoiceUk, settings.ttsAccent, settings.ttsRate]);
 
   const onClick = async () => {
     if (playing && tokenRef.current === activeToken) {
@@ -154,11 +160,15 @@ export default function ReadAloudButton({ text, settings, className, useDraftCon
 
     if (engine === 'tts-api') {
       try {
+        const selectedVoice = settings.ttsAccent === 'uk'
+          ? settings.ttsVoiceUk.trim() || settings.ttsVoiceUs.trim()
+          : settings.ttsVoiceUs.trim();
         const source = await invoke<{ bytes: number[]; mimeType: string }>('synthesize_speech', {
           text: text.trim(),
           ...(useDraftConfig ? {
             model: settings.ttsModel.trim(),
-            voice: settings.ttsVoice.trim(),
+            voice: selectedVoice,
+            rate: settings.ttsRate,
             baseUrl: settings.ttsBaseUrl.trim(),
             apiKey: settings.ttsApiKey.trim(),
           } : {}),
@@ -178,7 +188,7 @@ export default function ReadAloudButton({ text, settings, className, useDraftCon
     }
 
     try {
-      await systemSpeak(text, () => tokenRef.current === token && token === activeToken);
+      await systemSpeak(text, settings.ttsRate, settings.ttsAccent, () => tokenRef.current === token && token === activeToken);
       if (tokenRef.current !== activeToken || token !== activeToken) return;
     } catch (error) {
       if (tokenRef.current !== activeToken || token !== activeToken) return;
@@ -189,8 +199,31 @@ export default function ReadAloudButton({ text, settings, className, useDraftCon
     }
   };
 
+  useEffect(() => {
+    if (!settings.ttsAutoPronounce || autoPlayToken === undefined || autoPlayToken <= 0 || !text.trim() || autoStartedTokenRef.current === autoPlayToken) return;
+    autoStartedTokenRef.current = autoPlayToken;
+    onAutoPlay?.(autoPlayToken);
+    void onClick();
+  }, [autoPlayToken, text, settings.ttsAutoPronounce]);
+
+  const handleMouseEnter = () => {
+    if (!settings.ttsHoverPronounce || playing || hoverPlayedRef.current || hoverTimerRef.current !== null) return;
+    hoverTimerRef.current = window.setTimeout(() => {
+      hoverTimerRef.current = null;
+      if (!playing) {
+        hoverPlayedRef.current = true;
+        void onClick();
+      }
+    }, 200);
+  };
+  const handleMouseLeave = () => {
+    if (hoverTimerRef.current !== null) window.clearTimeout(hoverTimerRef.current);
+    hoverTimerRef.current = null;
+    hoverPlayedRef.current = false;
+  };
+
   return <span className="read-aloud-control">
-    <Button type="button" variant={buttonLabel ? 'secondary' : 'ghost'} size={buttonLabel ? 'sm' : 'icon'} className={className} title={playing ? '停止朗读' : buttonLabel ? '试听朗读' : '朗读'} aria-label={playing ? '停止朗读' : buttonLabel ? '试听朗读' : '朗读'} disabled={!text.trim()} onClick={() => void onClick()}><Volume2 size={15} />{buttonLabel && <span>{playing ? '正在试听' : buttonLabel}</span>}</Button>
+    <Button type="button" variant={buttonLabel ? 'secondary' : 'ghost'} size={buttonLabel ? 'sm' : 'icon'} className={className} title={playing ? '停止朗读' : buttonLabel ? '试听朗读' : '朗读'} aria-label={playing ? '停止朗读' : buttonLabel ? '试听朗读' : '朗读'} disabled={!text.trim()} onClick={() => void onClick()} onMouseEnter={handleMouseEnter} onMouseLeave={handleMouseLeave}><Volume2 size={15} />{buttonLabel && <span>{playing ? '正在试听' : buttonLabel}</span>}</Button>
     {showInlineError && errorMessage && <small className="read-aloud-error" role="status">{errorMessage}</small>}
   </span>;
 }

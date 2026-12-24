@@ -250,8 +250,10 @@ function parseEntry(raw: string): DictionaryEntry {
   };
 }
 
-export default function DictionaryTranslation({ aiMode, difficulty, motionLevel, loadingStyle, textRevealStyle, model, readingSettings, onToggleSidebar, sidebarCollapsed, isActive }: { aiMode: DictionaryAiMode; difficulty: DictionaryDifficulty; motionLevel: MotionLevel; loadingStyle: LoadingStyle; textRevealStyle: TextRevealStyle; model: string; readingSettings: Pick<TranslationConfig, 'readingEngine' | 'ttsBaseUrl' | 'ttsApiKey' | 'ttsModel' | 'ttsVoice'>; onToggleSidebar: () => void; sidebarCollapsed: boolean; isActive: boolean }) {
+export default function DictionaryTranslation({ aiMode, difficulty, motionLevel, loadingStyle, textRevealStyle, model, readingSettings, onToggleSidebar, sidebarCollapsed, isActive }: { aiMode: DictionaryAiMode; difficulty: DictionaryDifficulty; motionLevel: MotionLevel; loadingStyle: LoadingStyle; textRevealStyle: TextRevealStyle; model: string; readingSettings: Pick<TranslationConfig, 'readingEngine' | 'ttsBaseUrl' | 'ttsApiKey' | 'ttsModel' | 'ttsVoiceUs' | 'ttsVoiceUk' | 'ttsAccent' | 'ttsRate' | 'ttsAutoPronounce' | 'ttsHoverPronounce'>; onToggleSidebar: () => void; sidebarCollapsed: boolean; isActive: boolean }) {
   const [query, setQuery] = useState('');
+  const [autoPronounceToken, setAutoPronounceToken] = useState(0);
+  const [autoPronouncePending, setAutoPronouncePending] = useState(false);
   const [hasSearched, setHasSearched] = useState(false);
   const [initialLayoutReady, setInitialLayoutReady] = useState(false);
   const [greeting, setGreeting] = useState(getTimeGreeting);
@@ -284,6 +286,7 @@ export default function DictionaryTranslation({ aiMode, difficulty, motionLevel,
   const [explanationBusy, setExplanationBusy] = useState(false);
   const [explanationCached, setExplanationCached] = useState(false);
   const [explanationError, setExplanationError] = useState('');
+  const activeAutoPronounceToken = readingSettings.ttsAutoPronounce && autoPronouncePending ? autoPronounceToken : undefined;
   const requestId = useRef(0);
   const explanationRequestId = useRef(0);
   const explanationStream = useRef({ requestId: 0, raw: '' });
@@ -339,6 +342,10 @@ export default function DictionaryTranslation({ aiMode, difficulty, motionLevel,
   useEffect(() => {
     if (!hasSearched) setRecommendedTerms(chooseRecommendedTerms(difficulty));
   }, [difficulty, hasSearched]);
+
+  useEffect(() => {
+    if (!readingSettings.ttsAutoPronounce) setAutoPronouncePending(false);
+  }, [readingSettings.ttsAutoPronounce]);
 
   useEffect(() => {
     let active = true;
@@ -571,6 +578,12 @@ export default function DictionaryTranslation({ aiMode, difficulty, motionLevel,
   async function search(textValue = query, directionValue = direction) {
     const text = textValue.trim();
     if (!text || busy) return;
+    if (readingSettings.ttsAutoPronounce) {
+      setAutoPronounceToken((token) => token + 1);
+      setAutoPronouncePending(true);
+    } else {
+      setAutoPronouncePending(false);
+    }
     if (dictionaryResultsZoneRef.current) dictionaryResultsZoneRef.current.scrollTop = 0;
     setHasSearched(true);
     setResultQuery(text);
@@ -740,10 +753,12 @@ export default function DictionaryTranslation({ aiMode, difficulty, motionLevel,
     setError('');
     setBusy(false);
     setExplanationBusy(false);
+    setAutoPronouncePending(false);
   }
 
   function handleQueryChange(value: string, isComposing: boolean) {
     setQuery(value);
+    if (hasSearched && value.trim() !== resultQuery) setAutoPronouncePending(false);
     if (hasSearched && value.trim() !== resultQuery && sentenceToolPanel) {
       if (sentenceToolPanel.status === 'loading') {
         void invoke('cancel_sentence_tool', { requestId: sentenceToolRequestId.current }).catch(() => {});
@@ -791,7 +806,7 @@ export default function DictionaryTranslation({ aiMode, difficulty, motionLevel,
     {textTranslationMode && <section key={resultQuery} className={`dictionary-card dictionary-sentence-card ${translationOnlyMode ? 'dictionary-translation-only-card' : ''}`}>
       {!translationOnlyMode && <div ref={translationTabsRef} className="dictionary-translation-tabs" role="tablist" aria-label="译文风格"><span className="dictionary-translation-indicator" aria-hidden="true" style={{ width: `${translationIndicator.width}px`, transform: `translateX(${translationIndicator.x}px)` }} />{TRANSLATION_STYLES.map((style) => <button key={style.id} type="button" role="tab" aria-selected={translationStyle === style.id} className={translationStyle === style.id ? 'active' : ''} onClick={() => { setTranslationStyle(style.id); setTranslationStyleEpoch((epoch) => epoch + 1); if (resultQuery) void translateLongText(resultQuery, direction, style.id); }}>{style.label}</button>)}</div>}
       <div className="dictionary-sentence-output" aria-live="polite" aria-busy={textTranslationBusy || (busy && textTranslationMode)}>{textTranslation ? <div key={translationStyleEpoch} className="translation-output dictionary-sentence-result-enter dictionary-sentence-animated-output"><AnimatedMarkdown key={textTranslationRevealEpoch} text={textTranslation} style={textRevealStyle} motion={motionLevel} /></div> : textTranslationBusy || (busy && textTranslationMode) ? <TranslationLoading style={loadingStyle} /> : textTranslationError ? <p className="dictionary-sentence-error" role="alert">{textTranslationError}</p> : <p className="dictionary-sentence-placeholder">译文会显示在这里</p>}</div>
-      {textTranslation && <ReadAloudButton text={textTranslation} settings={readingSettings} className="dictionary-read-aloud" />}
+      {textTranslation && <ReadAloudButton text={hasChineseCharacters(resultQuery) ? textTranslation : resultQuery} settings={readingSettings} className="dictionary-read-aloud" autoPlayToken={!textTranslationBusy ? activeAutoPronounceToken : undefined} onAutoPlay={() => setAutoPronouncePending(false)} />}
       {(showGrammarTool || showWritingUpgradeTool) && <div className="dictionary-sentence-tools">
         {showGrammarTool && <Button type="button" variant="secondary" onClick={() => void toggleSentenceTool('grammar')}>{sentenceToolPanel?.tool === 'grammar' ? sentenceToolPanel.status === 'error' ? '重试语法拆解' : '收起语法拆解' : '语法拆解'}</Button>}
         {showWritingUpgradeTool && <Button type="button" variant="secondary" onClick={() => void toggleSentenceTool('upgrade')}>{sentenceToolPanel?.tool === 'upgrade' ? sentenceToolPanel.status === 'error' ? '重试写作升级' : '收起写作升级' : '写作升级'}</Button>}
@@ -815,7 +830,7 @@ export default function DictionaryTranslation({ aiMode, difficulty, motionLevel,
 
     {entry && <div className="dictionary-result-scroll">
       <section key={`${resultQuery}-${entry.word}`} className="dictionary-card dictionary-word-card">
-        <div className="dictionary-word-top"><h3>{sentenceMode ? resultQuery : entry.word || query.trim()}</h3>{!sentenceMode && <ReadAloudButton text={entry.word || query.trim()} settings={readingSettings} className="dictionary-word-read-aloud" />}{chineseTermMode && <small className="dictionary-source-label">中文：{resultQuery}</small>}{sentenceMode ? (sentenceTranslation && <p className="dictionary-sentence-translation">{sentenceTranslation}</p>) : (!partOfSpeechDefinitions.length && entry.shortDef && <span className="dictionary-brief-meaning" title={entry.shortDef}>{entry.shortDef}</span>)}{!sentenceMode && (!chineseTermMode || !/\s/u.test(entry.word.trim())) && ((ukPhonetic && usPhonetic) || singlePhonetic) && <div className="dictionary-phonetics">{ukPhonetic && usPhonetic ? <><span>英 <b>/{ukPhonetic}/</b></span><span>美 <b>/{usPhonetic}/</b></span></> : <span className="dictionary-single-phonetic">/{singlePhonetic}/</span>}</div>}</div>
+        <div className="dictionary-word-top"><h3>{sentenceMode ? resultQuery : entry.word || query.trim()}</h3>{!sentenceMode && <ReadAloudButton text={entry.word || query.trim()} settings={readingSettings} className="dictionary-word-read-aloud" autoPlayToken={activeAutoPronounceToken} onAutoPlay={() => setAutoPronouncePending(false)} />}{chineseTermMode && <small className="dictionary-source-label">中文：{resultQuery}</small>}{sentenceMode ? (sentenceTranslation && <p className="dictionary-sentence-translation">{sentenceTranslation}</p>) : (!partOfSpeechDefinitions.length && entry.shortDef && <span className="dictionary-brief-meaning" title={entry.shortDef}>{entry.shortDef}</span>)}{!sentenceMode && (!chineseTermMode || !/\s/u.test(entry.word.trim())) && ((ukPhonetic && usPhonetic) || singlePhonetic) && <div className="dictionary-phonetics">{ukPhonetic && usPhonetic ? <><span>英 <b>/{ukPhonetic}/</b></span><span>美 <b>/{usPhonetic}/</b></span></> : <span className="dictionary-single-phonetic">/{singlePhonetic}/</span>}</div>}</div>
         {!sentenceMode && partOfSpeechDefinitions.length > 0 && <div className="dictionary-pos-definitions" aria-label="按词性简明释义">{partOfSpeechDefinitions.map((item, index) => <div className="dictionary-pos-definition" key={`${item.pos}-${index}`}><span className="dictionary-pos-label">{item.pos}</span><span className="dictionary-pos-meaning">{item.meaning}</span></div>)}</div>}
         {!sentenceMode && (!chineseTermMode || !/\s/u.test(entry.word.trim())) && wordForms.length > 0 && <div className="dictionary-forms">{wordForms.map((item, index) => { const separator = item.indexOf(' '); const label = separator < 0 ? item : item.slice(0, separator); const form = separator < 0 ? '' : item.slice(separator + 1); return <span className="dictionary-form-item" key={`${index}-${item}`}><span className="dictionary-form-label">{label}</span>{form && <strong>{form}</strong>}</span>; })}</div>}
       </section>
