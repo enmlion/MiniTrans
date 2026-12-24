@@ -281,6 +281,14 @@
 
 ## 2026-12-25
 
+### DashScope Qwen TTS WebSocket
+- 按 `aliyuncs.com` Host 自动选择 DashScope WebSocket 协议，原有 OpenAI 兼容 `/audio/speech` 分支继续保留。
+- 新增 Rustls WebSocket 客户端和 UUID v4 task id；按 run-task、task-started、continue-task、finish-task、task-finished 顺序合成并拼接 MP3 Binary 帧。
+- DashScope 默认模型和音色为 `qwen-audio-3.1-tts-flash` 与 `longanhuan_v3.1`；设置页识别阿里云 Host 后自动填入这两个默认值。
+- 连接与每次读取/发送设 15 秒超时；错误日志保留 WebSocket URL，不写入 API Key。
+- 隐藏 Edge/WebView2 密码框自带的 reveal/clear 控件，避免与自定义密钥按钮重叠。
+- `npm run build`、`cargo check --locked`、`cargo fmt --check`、`git diff --check` 和 Windows Release 构建通过；新 exe 已部署并核对 SHA-256。
+
 ### TTS Blob 音频播放
 - TTS 命令返回音频字节和 MIME 类型；本地缓存命中也返回相同结构，不再生成 data URL。
 - 前端将音频字节封装为 Blob URL 播放，并在停止、播放完成或出错时回收 URL。

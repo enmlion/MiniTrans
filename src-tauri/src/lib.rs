@@ -13,7 +13,7 @@ static TRANSLATOR_CENTERED_ONCE: std::sync::atomic::AtomicBool =
 static PENDING_DICTIONARY_SELECTION: Mutex<Option<String>> = Mutex::new(None);
 
 use config::AppConfig;
-use futures_util::StreamExt;
+use futures_util::{SinkExt, StreamExt};
 use sha2::{Digest, Sha256};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -1392,14 +1392,26 @@ async fn synthesize_speech(
 ) -> Result<SynthesizedAudio, String> {
     let config = config_state.get();
     let api_key = api_key.unwrap_or(config.tts_api_key);
-    let model = model.unwrap_or(config.tts_model);
+    let mut model = model.unwrap_or(config.tts_model);
     let mut voice = voice.unwrap_or(config.tts_voice);
+    let base_url = base_url.unwrap_or(config.tts_base_url);
+    let dashscope = base_url.to_ascii_lowercase().contains("aliyuncs.com");
+    if dashscope {
+        if model.trim().is_empty() || model.trim() == "tts-1" {
+            model = "qwen-audio-3.1-tts-flash".into();
+        }
+        if voice.trim().is_empty() || voice.trim() == "alloy" {
+            voice = "longanhuan_v3.1".into();
+        }
+    }
     if model.eq_ignore_ascii_case("FunAudioLLM/CosyVoice2-0.5B") && !voice.contains(':') {
         voice = format!("FunAudioLLM/CosyVoice2-0.5B:{}", voice.trim());
     }
-    let endpoint = config::normalize_tts_base_url(
-        base_url.as_deref().unwrap_or(config.tts_base_url.as_str()),
-    )?;
+    let endpoint = if dashscope {
+        dashscope_websocket_url(&base_url)?
+    } else {
+        config::normalize_tts_base_url(&base_url)?
+    };
     if api_key.trim().is_empty() {
         return Err("TTS API Key 未配置。".into());
     }
@@ -1422,31 +1434,53 @@ async fn synthesize_speech(
         .join("tts");
     let cache_path = cache_dir.join(cache_name);
     if let Ok(audio) = tokio::fs::read(&cache_path).await {
-        return Ok(SynthesizedAudio { bytes: audio, mime_type: "audio/mpeg" });
+        return Ok(SynthesizedAudio {
+            bytes: audio,
+            mime_type: "audio/mpeg",
+        });
     }
-    let response = reqwest::Client::builder()
-        .connect_timeout(std::time::Duration::from_secs(8))
-        .timeout(std::time::Duration::from_secs(30))
-        .build()
-        .map_err(|_| "无法初始化 TTS API 连接。".to_string())?
-        .post(endpoint)
-        .bearer_auth(api_key.trim())
-        .json(&serde_json::json!({
-            "model": model.trim(),
-            "voice": voice.trim(),
-            "input": text.trim(),
-            "response_format": "mp3"
-        }))
-        .send()
+    let audio = if dashscope {
+        match dashscope_synthesize(
+            &endpoint,
+            api_key.trim(),
+            model.trim(),
+            voice.trim(),
+            text.trim(),
+        )
         .await
-        .map_err(|_| "TTS API 连接失败。".to_string())?;
-    if !response.status().is_success() {
-        return Err(format!("TTS API 返回错误状态 {}。", response.status()));
-    }
-    let audio = response
-        .bytes()
-        .await
-        .map_err(|_| "TTS API 音频读取失败。".to_string())?;
+        {
+            Ok(audio) => audio,
+            Err(error) => {
+                startup_log(&format!("DashScope TTS synthesis failed: {error}"));
+                return Err(error);
+            }
+        }
+    } else {
+        let response = reqwest::Client::builder()
+            .connect_timeout(std::time::Duration::from_secs(8))
+            .timeout(std::time::Duration::from_secs(30))
+            .build()
+            .map_err(|_| "无法初始化 TTS API 连接。".to_string())?
+            .post(&endpoint)
+            .bearer_auth(api_key.trim())
+            .json(&serde_json::json!({
+                "model": model.trim(),
+                "voice": voice.trim(),
+                "input": text.trim(),
+                "response_format": "mp3"
+            }))
+            .send()
+            .await
+            .map_err(|_| "TTS API 连接失败。".to_string())?;
+        if !response.status().is_success() {
+            return Err(format!("TTS API 返回错误状态 {}。", response.status()));
+        }
+        response
+            .bytes()
+            .await
+            .map_err(|_| "TTS API 音频读取失败。".to_string())?
+            .to_vec()
+    };
     if audio.is_empty() {
         return Err("TTS API 未返回音频数据。".into());
     }
@@ -1455,7 +1489,234 @@ async fn synthesize_speech(
     if tokio::fs::write(&temporary_path, &audio).await.is_ok() {
         let _ = tokio::fs::rename(&temporary_path, &cache_path).await;
     }
-    Ok(SynthesizedAudio { bytes: audio.to_vec(), mime_type: "audio/mpeg" })
+    Ok(SynthesizedAudio {
+        bytes: audio,
+        mime_type: "audio/mpeg",
+    })
+}
+
+fn dashscope_websocket_url(base_url: &str) -> Result<String, String> {
+    let value = base_url.trim();
+    let with_scheme = if value.contains("://") {
+        value.to_string()
+    } else {
+        format!("https://{value}")
+    };
+    let parsed =
+        reqwest::Url::parse(&with_scheme).map_err(|_| "阿里云 TTS API Host 无效。".to_string())?;
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| "阿里云 TTS API Host 缺少主机名。".to_string())?;
+    if !host.to_ascii_lowercase().ends_with("aliyuncs.com")
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+    {
+        return Err("DashScope TTS 仅接受 aliyuncs.com API Host，且 Host 中不能包含凭证。".into());
+    }
+    let port = parsed
+        .port()
+        .map(|port| format!(":{port}"))
+        .unwrap_or_default();
+    Ok(format!("wss://{host}{port}/api-ws/v1/inference"))
+}
+
+type DashScopeSocket =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+const DASHSCOPE_WS_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+
+async fn dashscope_send_event(
+    socket: &mut DashScopeSocket,
+    url: &str,
+    event: serde_json::Value,
+) -> Result<(), String> {
+    use futures_util::SinkExt;
+    use tokio_tungstenite::tungstenite::Message;
+    let message = Message::Text(event.to_string().into());
+    tokio::time::timeout(DASHSCOPE_WS_TIMEOUT, socket.send(message))
+        .await
+        .map_err(|_| format!("DashScope WebSocket 发送超时：{url}"))?
+        .map_err(|error| format!("DashScope WebSocket 发送失败：{url}：{error}"))
+}
+
+async fn dashscope_next_message(
+    socket: &mut DashScopeSocket,
+    url: &str,
+) -> Result<tokio_tungstenite::tungstenite::Message, String> {
+    use futures_util::StreamExt;
+    tokio::time::timeout(DASHSCOPE_WS_TIMEOUT, socket.next())
+        .await
+        .map_err(|_| format!("DashScope WebSocket 读取超时：{url}"))?
+        .ok_or_else(|| format!("DashScope WebSocket 已断开：{url}"))?
+        .map_err(|error| format!("DashScope WebSocket 读取失败：{url}：{error}"))
+}
+
+fn dashscope_event(message: &str, url: &str) -> Result<(String, serde_json::Value), String> {
+    let value: serde_json::Value = serde_json::from_str(message)
+        .map_err(|error| format!("DashScope WebSocket 返回无效 JSON：{url}：{error}"))?;
+    let event = value
+        .get("header")
+        .and_then(|header| header.get("event"))
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    Ok((event, value))
+}
+
+fn dashscope_task_failure(value: &serde_json::Value, url: &str) -> String {
+    let header = value.get("header");
+    let payload = value.get("payload");
+    let code = header
+        .and_then(|item| item.get("error_code"))
+        .and_then(serde_json::Value::as_str);
+    let detail = header
+        .and_then(|item| item.get("error_message"))
+        .and_then(serde_json::Value::as_str)
+        .or_else(|| {
+            payload
+                .and_then(|item| item.get("message"))
+                .and_then(serde_json::Value::as_str)
+        })
+        .or_else(|| {
+            payload
+                .and_then(|item| item.get("output"))
+                .and_then(|item| item.get("message"))
+                .and_then(serde_json::Value::as_str)
+        })
+        .unwrap_or("服务端未提供错误详情");
+    let failure = match code {
+        Some(code) => {
+            format!("DashScope TTS task-failed（{code}）：{detail}；WebSocket URL：{url}")
+        }
+        None => format!("DashScope TTS task-failed：{detail}；WebSocket URL：{url}"),
+    };
+    failure
+}
+
+async fn dashscope_synthesize(
+    url: &str,
+    api_key: &str,
+    model: &str,
+    voice: &str,
+    text: &str,
+) -> Result<Vec<u8>, String> {
+    use tokio_tungstenite::tungstenite::{
+        client::IntoClientRequest, http::header::AUTHORIZATION, Message,
+    };
+
+    startup_log(&format!("DashScope TTS WebSocket connecting: {url}"));
+    let mut request = url
+        .into_client_request()
+        .map_err(|error| format!("DashScope WebSocket 请求无效：{url}：{error}"))?;
+    let authorization = format!("Bearer {api_key}");
+    request.headers_mut().insert(
+        AUTHORIZATION,
+        authorization.parse().map_err(|_| {
+            format!("DashScope API Key 不能用于 WebSocket Authorization 请求头：{url}")
+        })?,
+    );
+    let (mut socket, _) = tokio::time::timeout(
+        DASHSCOPE_WS_TIMEOUT,
+        tokio_tungstenite::connect_async(request),
+    )
+    .await
+    .map_err(|_| format!("DashScope WebSocket 连接超时：{url}"))?
+    .map_err(|error| format!("DashScope WebSocket 连接失败：{url}：{error}"))?;
+
+    let task_id = uuid::Uuid::new_v4().to_string();
+    dashscope_send_event(
+        &mut socket,
+        url,
+        serde_json::json!({
+            "header": { "action": "run-task", "task_id": task_id, "streaming": "duplex" },
+            "payload": {
+                "task_group": "audio",
+                "task": "tts",
+                "function": "SpeechSynthesizer",
+                "model": model,
+                "parameters": { "text_type": "PlainText", "voice": voice, "format": "mp3", "sample_rate": 22050 },
+                "input": {}
+            }
+        }),
+    )
+    .await?;
+
+    loop {
+        match dashscope_next_message(&mut socket, url).await? {
+            Message::Text(message) => {
+                let (event, value) = dashscope_event(message.as_ref(), url)?;
+                if event == "task-failed" {
+                    return Err(dashscope_task_failure(&value, url));
+                }
+                if event == "task-started" {
+                    break;
+                }
+            }
+            Message::Close(_) => {
+                return Err(format!("DashScope 在 task-started 前关闭了连接：{url}"))
+            }
+            Message::Ping(payload) => {
+                tokio::time::timeout(DASHSCOPE_WS_TIMEOUT, socket.send(Message::Pong(payload)))
+                    .await
+                    .map_err(|_| format!("DashScope WebSocket Pong 发送超时：{url}"))?
+                    .map_err(|error| {
+                        format!("DashScope WebSocket Pong 发送失败：{url}：{error}")
+                    })?;
+            }
+            _ => {}
+        }
+    }
+
+    dashscope_send_event(
+        &mut socket,
+        url,
+        serde_json::json!({
+            "header": { "action": "continue-task", "task_id": task_id, "streaming": "duplex" },
+            "payload": { "input": { "text": text } }
+        }),
+    )
+    .await?;
+    dashscope_send_event(
+        &mut socket,
+        url,
+        serde_json::json!({
+            "header": { "action": "finish-task", "task_id": task_id, "streaming": "duplex" },
+            "payload": { "input": {} }
+        }),
+    )
+    .await?;
+
+    let mut audio = Vec::new();
+    loop {
+        match dashscope_next_message(&mut socket, url).await? {
+            Message::Binary(frame) => audio.extend_from_slice(&frame),
+            Message::Text(message) => {
+                let (event, value) = dashscope_event(message.as_ref(), url)?;
+                if event == "task-failed" {
+                    return Err(dashscope_task_failure(&value, url));
+                }
+                if event == "task-finished" {
+                    break;
+                }
+            }
+            Message::Close(_) => {
+                return Err(format!("DashScope 在 task-finished 前关闭了连接：{url}"))
+            }
+            Message::Ping(payload) => {
+                tokio::time::timeout(DASHSCOPE_WS_TIMEOUT, socket.send(Message::Pong(payload)))
+                    .await
+                    .map_err(|_| format!("DashScope WebSocket Pong 发送超时：{url}"))?
+                    .map_err(|error| {
+                        format!("DashScope WebSocket Pong 发送失败：{url}：{error}")
+                    })?;
+            }
+            _ => {}
+        }
+    }
+    if audio.is_empty() {
+        return Err(format!("DashScope task-finished 但没有返回音频帧：{url}"));
+    }
+    Ok(audio)
 }
 
 #[derive(serde::Serialize)]

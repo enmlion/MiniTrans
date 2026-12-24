@@ -2,6 +2,9 @@
 @tailwind components;
 @tailwind utilities;
 
+input[type="password"]::-ms-reveal,
+input[type="password"]::-ms-clear { display: none; }
+
 :root {
   --radius: 0.5rem;
   --background: 0 0% 100%;
