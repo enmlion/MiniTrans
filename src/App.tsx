@@ -320,7 +320,7 @@ function App() {
     if (draft.trim()) await translate(draft, targetLanguage, isSentenceSelection(draft));
   }
 
-  if (view === 'toolbar') return <ToolbarView onTranslate={() => { void invoke('show_translation_window').catch(console.error); }} />;
+  if (view === 'toolbar') return <ToolbarView onTranslate={() => { void invoke('show_translation_window').catch(console.error); }} onExpand={(selection) => { if (selection.trim()) void invoke('show_dictionary_with_selection', { text: selection }).catch(console.error); }} />;
   if (view === 'settings') return <SettingsView config={config} savedDictionaryDifficulty={savedConfig.dictionaryDifficulty} onResetDraft={() => {
     setConfig(savedConfig);
     setModels(savedConfig.apiProfiles[savedConfig.apiMode]?.models ?? []);

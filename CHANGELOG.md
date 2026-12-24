@@ -196,6 +196,10 @@
 - 词典页原有空状态与结果区滚动规则保持不变。
 - TypeScript 检查与 Vite production build 通过；Windows Release exe 使用 C 盘 Cargo target 构建并部署到 `src-tauri/target/release/minitrans.exe`（2026-12-24 13:18）。
 
+### 划词工具栏主窗口展开
+- 「在主窗口展开」改为关闭工具栏并打开完整词典窗口，将选中文本填入搜索框后自动发起查询；普通「翻译」按钮继续打开小翻译卡片。
+- 移除复制按钮对异步选区加载的禁用态，避免可复制时显示灰色。
+
 ## 已知限制
 
 - Windows 全局划词仍依赖目标应用接受模拟 Ctrl+C；剪贴板恢复仅保留文本，不保留其他剪贴板格式。

@@ -676,6 +676,23 @@ export default function DictionaryTranslation({ aiMode, difficulty, motionLevel,
     }
   }
 
+  useEffect(() => {
+    if (!isActive) return;
+    let disposed = false;
+    const openSelection = async () => {
+      try {
+        const selected = await invoke<string | null>('take_dictionary_selection');
+        if (!disposed && selected?.trim()) {
+          setQuery(selected);
+          void search(selected);
+        }
+      } catch { /* The dictionary remains usable if there is no pending selection. */ }
+    };
+    void openSelection();
+    const unlisten = listen('minitrans://dictionary-selection-ready', () => { void openSelection(); });
+    return () => { disposed = true; void unlisten.then((off) => off()); };
+  }, [isActive]);
+
   function onKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
     if (event.key === 'Enter' && !event.shiftKey) {
       event.preventDefault();

@@ -10,6 +10,7 @@ static SETTINGS_CENTERED_ONCE: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 static TRANSLATOR_CENTERED_ONCE: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
+static PENDING_DICTIONARY_SELECTION: Mutex<Option<String>> = Mutex::new(None);
 
 use config::AppConfig;
 use futures_util::StreamExt;
@@ -1439,6 +1440,31 @@ fn get_toolbar_selection() -> Result<Option<String>, String> {
 }
 
 #[tauri::command]
+fn show_dictionary_with_selection(app: tauri::AppHandle, text: String) -> Result<(), String> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Err("没有可查询的选中文本".into());
+    }
+    if let Ok(mut pending) = PENDING_DICTIONARY_SELECTION.lock() {
+        *pending = Some(text.to_owned());
+    }
+    if let Some(toolbar) = app.get_webview_window("toolbar") {
+        toolbar.hide().map_err(|error| error.to_string())?;
+    }
+    present_dictionary_window(&app)?;
+    app.emit_to("settings", "minitrans://dictionary-selection-ready", ())
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn take_dictionary_selection() -> Option<String> {
+    PENDING_DICTIONARY_SELECTION
+        .lock()
+        .ok()
+        .and_then(|mut pending| pending.take())
+}
+
+#[tauri::command]
 fn hide_main_window(
     app: tauri::AppHandle,
     translation: State<'_, TranslationState>,
@@ -1850,6 +1876,8 @@ pub fn run() -> tauri::Result<()> {
             cancel_sentence_tool,
             synthesize_speech,
             get_toolbar_selection,
+            show_dictionary_with_selection,
+            take_dictionary_selection,
             show_main_window,
             show_translation_window,
             hide_main_window,
