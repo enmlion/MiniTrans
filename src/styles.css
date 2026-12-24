@@ -2539,10 +2539,19 @@ html[data-view="translator"] .lookup-footer {
 }
 html[data-view="translator"] .lookup-cache-status {
   margin-right: auto;
-  padding-left: 2px;
-  color: #9299a5;
+  display: inline-flex;
+  min-height: 19px;
+  align-items: center;
+  padding: 0 7px;
+  border-radius: 999px;
   font-size: 10px;
-  font-weight: 400;
+  font-weight: 550;
   line-height: 1;
   white-space: nowrap;
 }
+html[data-view="translator"] .lookup-cache-status.is-cached { border: 1px solid #cfe6ff; background: #eef7ff; color: #2563a6; }
+html[data-view="translator"] .lookup-cache-status.is-online { padding-left: 2px; color: #596575; }
+.motion-setting-label { min-width: 0; }
+.motion-setting-label label { display: block; padding: 0 !important; }
+.motion-setting-label small { display: block; margin-top: 3px; color: #86868b; font-size: 11px; line-height: 1.3; }
+html[data-view="settings"] .mac-preference-row > .motion-setting-label { white-space: normal !important; }

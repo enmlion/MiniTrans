@@ -379,7 +379,7 @@ function App() {
     <CardContent className="lookup-content"><section ref={resultScrollRef} className="lookup-result-scroll" aria-label="译文" aria-busy={busy} data-waiting={busy && !translation ? 'true' : 'false'}><div ref={resultRef} className="lookup-result-content">{translation ? <div className="translation-output"><AnimatedMarkdown key={`${requestId.current}:${activeTextRevealStyle}`} text={translation} style={activeTextRevealStyle} motion={activeMotion} /></div> : (busy ? <TranslationLoading /> : notice ? '' : '选中文字后点击「翻译」')}{notice && <span role="status">{notice}</span>}</div></section></CardContent>
     <Separator />
     <footer className="lookup-footer"><span>{busy ? <><LoaderCircle size={14} className="spin" /> 翻译中</> : translation && <ReadAloudButton text={translation} settings={config} />}</span><div>
-      {translationCached !== null && <span className="lookup-cache-status" aria-live="polite">{translationCached ? '已缓存' : '在线'}</span>}
+      {translationCached !== null && <span className={`lookup-cache-status ${translationCached ? 'is-cached' : 'is-online'}`} aria-live="polite">{translationCached ? '已缓存' : '在线'}</span>}
       <Button variant="ghost" size="icon" title="复制译文" aria-label="复制译文" disabled={!translation} onClick={async () => { try { await navigator.clipboard.writeText(translation); setCopied(true); window.setTimeout(() => setCopied(false), 1400); } catch { setNotice('复制失败，请手动选择译文'); } }}>{copied ? <Check size={16} /> : <Copy size={16} />}</Button>
       <Button variant="ghost" size="icon" title="重新翻译" aria-label="重新翻译" disabled={busy || !draft} onClick={() => void translate(draft, selectedTargetLanguage.current, isSentenceSelection(draft), true)}><RotateCw size={16} /></Button>
     </div></footer>
