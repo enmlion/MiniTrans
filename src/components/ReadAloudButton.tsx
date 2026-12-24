@@ -19,22 +19,75 @@ function stopReading() {
   if ('speechSynthesis' in window) window.speechSynthesis.cancel();
 }
 
-function systemSpeak(text: string) {
-  if (!("speechSynthesis" in window) || !text.trim()) return;
-  const utterance = new SpeechSynthesisUtterance(text.trim());
-  const voices = window.speechSynthesis.getVoices();
-  const isEnglish = /^[\x00-\x7f\s]*$/u.test(text);
-  utterance.lang = isEnglish ? 'en-US' : 'zh-CN';
-  const english = isEnglish ? voices.find((voice) => /^en(?:-|$)/iu.test(voice.lang)) : undefined;
-  if (english) {
-    utterance.voice = english;
-    utterance.lang = english.lang;
-  }
-  window.speechSynthesis.speak(utterance);
+function waitForVoices(): Promise<SpeechSynthesisVoice[]> {
+  if (!('speechSynthesis' in window)) return Promise.reject(new Error('当前 WebView 不支持系统语音。'));
+  const synth = window.speechSynthesis;
+  const available = synth.getVoices();
+  if (available.length) return Promise.resolve(available);
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      synth.removeEventListener('voiceschanged', handleVoicesChanged);
+      resolve(synth.getVoices());
+    };
+    const handleVoicesChanged = () => {
+      if (synth.getVoices().length) finish();
+    };
+    const timer = window.setTimeout(finish, 1500);
+    synth.addEventListener('voiceschanged', handleVoicesChanged);
+  });
 }
 
-export default function ReadAloudButton({ text, settings, className, useDraftConfig = false }: { text: string; settings: ReadingSettings; className?: string; useDraftConfig?: boolean }) {
+async function systemSpeak(text: string): Promise<void> {
+  if (!('speechSynthesis' in window)) throw new Error('当前 WebView 不支持系统语音。');
+  const synth = window.speechSynthesis;
+  synth.cancel();
+  const voices = await waitForVoices();
+  if (!voices.length) throw new Error('系统未检测到可用语音。');
+
+  const utterance = new SpeechSynthesisUtterance(text.trim());
+  const isEnglish = /^[\x00-\x7f\s]*$/u.test(text);
+  const preferredVoice = isEnglish
+    ? voices.find((voice) => /^en(?:-|$)/iu.test(voice.lang))
+    : undefined;
+  const voice = preferredVoice ?? voices.find((item) => item.default) ?? voices[0];
+  utterance.voice = voice;
+  utterance.lang = voice.lang || (isEnglish ? 'en-US' : 'zh-CN');
+
+  await new Promise<void>((resolve, reject) => {
+    const startTimer = window.setTimeout(() => reject(new Error('系统语音未能启动，请检查 Windows 语音服务。')), 5000);
+    utterance.onstart = () => window.clearTimeout(startTimer);
+    utterance.onend = () => { window.clearTimeout(startTimer); resolve(); };
+    utterance.onerror = (event) => { window.clearTimeout(startTimer); reject(new Error(`系统语音播放失败：${event.error || '未知错误'}`)); };
+    synth.speak(utterance);
+  });
+}
+
+function playAudio(source: string): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const audio = new Audio(source);
+    activeAudio = audio;
+    audio.onended = () => {
+      if (activeAudio === audio) activeAudio = null;
+      resolve();
+    };
+    audio.onerror = () => {
+      if (activeAudio === audio) activeAudio = null;
+      reject(new Error(`TTS 音频播放失败${audio.error?.message ? `：${audio.error.message}` : '。'}`));
+    };
+    void audio.play().catch((error: unknown) => {
+      if (activeAudio === audio) activeAudio = null;
+      reject(error instanceof Error ? error : new Error(String(error)));
+    });
+  });
+}
+
+export default function ReadAloudButton({ text, settings, className, useDraftConfig = false, buttonLabel }: { text: string; settings: ReadingSettings; className?: string; useDraftConfig?: boolean; buttonLabel?: string }) {
   const [playing, setPlaying] = useState(false);
+  const [errorMessage, setErrorMessage] = useState('');
   const tokenRef = useRef(0);
   useEffect(() => () => {
     if (tokenRef.current === activeToken) stopReading();
@@ -44,13 +97,27 @@ export default function ReadAloudButton({ text, settings, className, useDraftCon
     if (playing && tokenRef.current === activeToken) {
       stopReading();
       setPlaying(false);
+      setErrorMessage('');
       return;
     }
     stopReading();
     const token = activeToken;
     tokenRef.current = token;
     setPlaying(true);
-    const engine = useDraftConfig ? settings.readingEngine : await invoke<ReadingEngine>('get_reading_engine').catch(() => settings.readingEngine);
+    setErrorMessage('');
+
+    let engine = settings.readingEngine;
+    if (!useDraftConfig) {
+      try {
+        engine = await invoke<ReadingEngine>('get_reading_engine');
+      } catch (error) {
+        console.error('[MiniTrans TTS] Failed to read the active engine setting.', error);
+        setErrorMessage(`读取朗读设置失败：${String(error)}`);
+      }
+    }
+    if (tokenRef.current !== activeToken || token !== activeToken) return;
+
+    let apiFailure = '';
     if (engine === 'tts-api') {
       try {
         const source = await invoke<string>('synthesize_speech', {
@@ -63,24 +130,29 @@ export default function ReadAloudButton({ text, settings, className, useDraftCon
           } : {}),
         });
         if (tokenRef.current !== activeToken || token !== activeToken) return;
-        const audio = new Audio(source);
-        activeAudio = audio;
-        audio.onended = () => { if (activeAudio === audio) activeAudio = null; if (tokenRef.current === token) setPlaying(false); };
-        audio.onerror = () => {
-          if (activeAudio === audio) activeAudio = null;
-          if (tokenRef.current === token) { systemSpeak(text); setPlaying(false); }
-        };
-        await audio.play();
+        await playAudio(source);
         return;
-      } catch {
+      } catch (error) {
         if (tokenRef.current !== activeToken || token !== activeToken) return;
+        apiFailure = error instanceof Error ? error.message : String(error);
+        console.error('[MiniTrans TTS] API synthesis or playback failed. Falling back to system speech.', error);
       }
     }
-    if (tokenRef.current === activeToken && token === activeToken) {
-      systemSpeak(text);
-      setPlaying(false);
+
+    try {
+      await systemSpeak(text);
+      if (apiFailure) setErrorMessage(`TTS API 失败，已改用系统语音：${apiFailure}`);
+    } catch (error) {
+      if (tokenRef.current !== activeToken || token !== activeToken) return;
+      console.error('[MiniTrans TTS] System speech failed.', error);
+      setErrorMessage(error instanceof Error ? error.message : String(error));
+    } finally {
+      if (tokenRef.current === token && token === activeToken) setPlaying(false);
     }
   };
 
-  return <Button type="button" variant="ghost" size="icon" className={className} title={playing ? '停止朗读' : '朗读'} aria-label={playing ? '停止朗读' : '朗读'} disabled={!text.trim()} onClick={() => void onClick()}><Volume2 size={15} /></Button>;
+  return <span className="read-aloud-control">
+    <Button type="button" variant={buttonLabel ? 'secondary' : 'ghost'} size={buttonLabel ? 'sm' : 'icon'} className={className} title={playing ? '停止朗读' : buttonLabel ? '试听朗读' : '朗读'} aria-label={playing ? '停止朗读' : buttonLabel ? '试听朗读' : '朗读'} disabled={!text.trim()} onClick={() => void onClick()}><Volume2 size={15} />{buttonLabel && <span>{playing ? '正在试听' : buttonLabel}</span>}</Button>
+    {errorMessage && <small className="read-aloud-error" role="status">{errorMessage}</small>}
+  </span>;
 }
