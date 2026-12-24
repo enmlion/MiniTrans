@@ -477,12 +477,12 @@ fn dictionary_translation_style_guidance(style: &str) -> &'static str {
 #[cfg(test)]
 mod dictionary_explanation_tests {
     use super::{
-        dictionary_cache_key, dictionary_chinese_term_explanation_prompt,
+        cached_translation, dictionary_cache_key, dictionary_chinese_term_explanation_prompt,
         dictionary_chinese_term_lookup_prompt, dictionary_chinese_translation_prompt,
         dictionary_explanation_prompt, dictionary_translation_style_guidance,
         dictionary_translation_target_language, english_expression_correction_prompt,
         is_english_expression_candidate, parse_expression_correction, parse_sentence_tool_result,
-        selection_sentence_prompt, sentence_tool_prompt,
+        selection_sentence_prompt, sentence_tool_prompt, translation_cache_key,
     };
     use crate::config::AppConfig;
 
@@ -499,6 +499,52 @@ mod dictionary_explanation_tests {
             dictionary_cache_key(&config, "run", "中文（简体）", "elementary")
         );
         assert_ne!(first, dictionary_cache_key(&config, "run", "英语", "high"));
+    }
+
+    #[test]
+    fn general_translation_cache_key_is_trimmed_and_isolated_by_target_model_and_mode() {
+        let config = AppConfig::default();
+        let (key, query) = translation_cache_key(&config, " run ", false);
+        assert!(key.starts_with("translate:v1:auto:zh-CN:general:"));
+        assert!(query.ends_with(":run"));
+        assert_eq!(key, translation_cache_key(&config, "run", false).0);
+        assert_ne!(key, translation_cache_key(&config, "run", true).0);
+
+        let mut changed_model = config.clone();
+        changed_model.model.push_str("-alternate");
+        assert_ne!(key, translation_cache_key(&changed_model, "run", false).0);
+        let mut changed_target = config;
+        changed_target.target_language = "英语".into();
+        assert_ne!(key, translation_cache_key(&changed_target, "run", false).0);
+    }
+
+    #[test]
+    fn general_translation_entries_reuse_and_overwrite_the_existing_sqlite_cache() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::current_dir()
+            .unwrap()
+            .join("target")
+            .join("test-temp")
+            .join(format!("minitrans-translation-cache-{unique}"));
+        let cache = crate::dictionary::DictionaryState::new(root.clone());
+        let (key, query) = translation_cache_key(&AppConfig::default(), "run", false);
+        assert_eq!(cache.cached_explanation(&key).unwrap(), None);
+        cache.save_explanation(&key, &query, "跑").unwrap();
+        assert_eq!(
+            cache.cached_explanation(&key).unwrap().as_deref(),
+            Some("跑")
+        );
+        assert_eq!(cached_translation(&cache, &key, true).unwrap(), None);
+        cache.save_explanation(&key, &query, "运行").unwrap();
+        assert_eq!(
+            cache.cached_explanation(&key).unwrap().as_deref(),
+            Some("运行")
+        );
+        drop(cache);
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
@@ -857,6 +903,73 @@ fn dictionary_cache_key(
         query.trim().to_lowercase()
     ));
     format!("{:x}", digest.finalize())
+}
+
+fn translation_cache_key(
+    config: &config::AppConfig,
+    text: &str,
+    force_sentence_translation: bool,
+) -> (String, String) {
+    let target = match config.target_language.as_str() {
+        "英语" => "en",
+        "日语" => "ja",
+        "韩语" => "ko",
+        "法语" => "fr",
+        "德语" => "de",
+        _ => "zh-CN",
+    };
+    let mode = if force_sentence_translation {
+        "sentence"
+    } else {
+        "general"
+    };
+    let model = config.model.trim();
+    let normalized_text = text.trim();
+    let endpoint = config
+        .endpoint()
+        .map(|url| url.to_string())
+        .unwrap_or_default();
+    let configured_prompt = config.system_prompt.trim();
+    let prompt = if force_sentence_translation {
+        selection_sentence_prompt(&config.target_language)
+    } else if configured_prompt.is_empty() {
+        config::default_system_prompt().replace("{target_lang}", &config.target_language)
+    } else {
+        configured_prompt.replace("{target_lang}", &config.target_language)
+    };
+
+    let mut model_digest = Sha256::new();
+    model_digest.update(format!("{:?}\0{}", config.api_mode, model));
+    let model_hash = format!("{:x}", model_digest.finalize());
+    let mut digest = Sha256::new();
+    digest.update(b"minitrans-translate-v1\0auto\0");
+    digest.update(target.as_bytes());
+    digest.update(b"\0");
+    digest.update(mode.as_bytes());
+    digest.update(b"\0");
+    digest.update(endpoint.as_bytes());
+    digest.update(b"\0");
+    digest.update(prompt.as_bytes());
+    digest.update(b"\0");
+    digest.update(normalized_text.as_bytes());
+    let key = format!(
+        "translate:v1:auto:{target}:{mode}:{model_hash}:{:x}",
+        digest.finalize()
+    );
+    let query = format!("translate:auto:{target}:{mode}:{model}:{normalized_text}");
+    (key, query)
+}
+
+fn cached_translation(
+    dictionary: &dictionary::DictionaryState,
+    cache_key: &str,
+    force_refresh: bool,
+) -> Result<Option<String>, String> {
+    if force_refresh {
+        Ok(None)
+    } else {
+        dictionary.cached_explanation(cache_key)
+    }
 }
 
 fn strip_dictionary_internal_markers(text: &str) -> String {
@@ -1607,11 +1720,13 @@ fn hide_window(app: tauri::AppHandle, label: String) -> Result<(), String> {
 async fn translate(
     app: tauri::AppHandle,
     state: State<'_, config::ConfigState>,
+    dictionary: State<'_, dictionary::DictionaryState>,
     translation: State<'_, TranslationState>,
     text: String,
     request_id: u32,
     target_language: Option<String>,
     force_sentence_translation: Option<bool>,
+    force_refresh: Option<bool>,
 ) -> Result<String, String> {
     let cancelled = translation.begin(request_id);
     let mut config = state.get();
@@ -1626,6 +1741,13 @@ async fn translate(
     if force_sentence_translation.unwrap_or(false) {
         config.system_prompt = selection_sentence_prompt(&config.target_language);
     }
+    let force_sentence = force_sentence_translation.unwrap_or(false);
+    let force_refresh = force_refresh.unwrap_or(false);
+    let (cache_key, cache_query) = translation_cache_key(&config, &text, force_sentence);
+    if let Some(cached) = cached_translation(&dictionary, &cache_key, force_refresh)? {
+        translation.finish(request_id);
+        return Ok(cached);
+    }
     let translation_future = translator::translate(&app, &config, text, request_id);
     let cancellation_future = wait_for_cancellation(cancelled);
     tokio::pin!(translation_future);
@@ -1635,6 +1757,13 @@ async fn translate(
         futures_util::future::Either::Right(((), _)) => Err("翻译请求已取消。".into()),
     };
     translation.finish(request_id);
+    if let Ok(translated) = &result {
+        if !translated.trim().is_empty() {
+            if let Err(error) = dictionary.save_explanation(&cache_key, &cache_query, translated) {
+                startup_log(&format!("translation cache write failed: {error}"));
+            }
+        }
+    }
     result
 }
 

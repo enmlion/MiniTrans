@@ -249,7 +249,7 @@ function App() {
     };
   }, [view]);
 
-  async function translate(text = draft, targetLanguage = selectedTargetLanguage.current, forceSentenceTranslation = isSentenceSelection(text)) {
+  async function translate(text = draft, targetLanguage = selectedTargetLanguage.current, forceSentenceTranslation = isSentenceSelection(text), forceRefresh = false) {
     const source = text.trim();
     if (!source) { setNotice('先输入或选择一段文字'); return; }
     const previousId = requestId.current;
@@ -268,7 +268,7 @@ function App() {
     void invoke('resize_translation_window', { height: 180 }).catch(() => {});
     setBusy(true); streamedText.current = ''; setTranslation(''); setNotice('');
     try {
-      const result = await invoke<string>('translate', { text: source, requestId: id, targetLanguage, forceSentenceTranslation });
+      const result = await invoke<string>('translate', { text: source, requestId: id, targetLanguage, forceSentenceTranslation, forceRefresh });
       if (requestId.current === id) {
         if (streamFlushTimer.current !== null) {
           window.clearTimeout(streamFlushTimer.current);
@@ -372,7 +372,7 @@ function App() {
     <Separator />
     <footer className="lookup-footer"><span>{busy ? <><LoaderCircle size={14} className="spin" /> 翻译中</> : translation && <ReadAloudButton text={translation} settings={config} />}</span><div>
       <Button variant="ghost" size="icon" title="复制译文" aria-label="复制译文" disabled={!translation} onClick={async () => { try { await navigator.clipboard.writeText(translation); setCopied(true); window.setTimeout(() => setCopied(false), 1400); } catch { setNotice('复制失败，请手动选择译文'); } }}>{copied ? <Check size={16} /> : <Copy size={16} />}</Button>
-      <Button variant="ghost" size="icon" title="重新翻译" aria-label="重新翻译" disabled={busy || !draft} onClick={() => void translate()}><RotateCw size={16} /></Button>
+      <Button variant="ghost" size="icon" title="重新翻译" aria-label="重新翻译" disabled={busy || !draft} onClick={() => void translate(draft, selectedTargetLanguage.current, isSentenceSelection(draft), true)}><RotateCw size={16} /></Button>
     </div></footer>
   </Card>;
 }
