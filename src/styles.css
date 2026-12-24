@@ -2527,7 +2527,8 @@ html[data-view="settings"] .cache-concurrency-label select { min-width: 64px; he
 html[data-view="settings"] .cache-word-preview, html[data-view="settings"] .cache-generation-progress { display: grid; gap: 8px; margin-top: 14px; padding: 12px; border: 1px solid rgba(37,99,235,.12); border-radius: 9px; background: #f8fbff; color: #526172; font-size: 12px; }
 html[data-view="settings"] .cache-word-preview strong, html[data-view="settings"] .cache-generation-summary strong { color: #334155; font-size: 13px; }
 html[data-view="settings"] .cache-word-preview small, html[data-view="settings"] .cache-generation-progress small { color: #7b8796; line-height: 1.5; overflow-wrap: anywhere; }
-html[data-view="settings"] .cache-word-preview > button { justify-self: start; min-height: 31px; gap: 5px; padding-inline: 11px; font-size: 12px; }
+html[data-view="settings"] .cache-preview-actions { justify-content: flex-start; }
+html[data-view="settings"] .cache-preview-actions > button { min-height: 34px; gap: 5px; padding-inline: 11px; font-size: 12px; }
 html[data-view="settings"] .cache-generation-summary { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 6px 12px; }
 html[data-view="settings"] .cache-generation-track { height: 7px; overflow: hidden; border-radius: 999px; background: #e8eef6; }
 html[data-view="settings"] .cache-generation-track > span { display: block; height: 100%; border-radius: inherit; background: #2780e3; transition: width 180ms ease; }
