@@ -2389,7 +2389,7 @@ html[data-view="settings"] .dictionary-search-stage.has-results > .dictionary-se
   grid-template-rows: 30px minmax(88px, auto) !important;
   row-gap: 8px !important;
   min-height: 148px !important;
-  max-height: 280px !important;
+  max-height: 360px !important;
   padding: 10px 14px !important;
   overflow: visible !important;
 }
@@ -2410,13 +2410,17 @@ html[data-view="settings"] .dictionary-search-stage.has-results > .dictionary-se
   overflow: visible !important;
 }
 html[data-view="settings"] .dictionary-search-stage.has-results .dictionary-search-card.composer-mode-sentence .dictionary-textarea-row > textarea {
+  box-sizing: border-box !important;
   width: 100% !important;
+  height: auto;
   min-height: 44px !important;
-  max-height: 160px !important;
+  max-height: 200px !important;
   flex: 1 1 auto !important;
+  resize: none !important;
   padding: 10px 2px !important;
   line-height: 24px !important;
-  overflow-y: auto !important;
+  overflow-x: hidden !important;
+  overflow-y: hidden;
 }
 html[data-view="settings"] .dictionary-search-stage.has-results .dictionary-search-card.composer-mode-sentence .dictionary-search-actions {
   min-height: 36px !important;
