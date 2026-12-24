@@ -7,6 +7,7 @@ import type { ReadingEngine } from '@/types';
 type ReadingSettings = { readingEngine: ReadingEngine; ttsBaseUrl: string; ttsApiKey: string; ttsModel: string; ttsVoice: string };
 
 let activeAudio: HTMLAudioElement | null = null;
+let activeObjectUrl: string | null = null;
 let activeToken = 0;
 
 function stopReading() {
@@ -15,6 +16,10 @@ function stopReading() {
     activeAudio.pause();
     activeAudio.currentTime = 0;
     activeAudio = null;
+  }
+  if (activeObjectUrl) {
+    URL.revokeObjectURL(activeObjectUrl);
+    activeObjectUrl = null;
   }
   if ('speechSynthesis' in window) window.speechSynthesis.cancel();
 }
@@ -82,21 +87,28 @@ async function systemSpeak(text: string, stillCurrent: () => boolean): Promise<v
   });
 }
 
-function playAudio(source: string): Promise<void> {
+function playAudio(bytes: number[], mimeType: string): Promise<void> {
   return new Promise((resolve, reject) => {
-    const audio = new Audio(source);
+    const blob = new Blob([Uint8Array.from(bytes)], { type: mimeType });
+    const objectUrl = URL.createObjectURL(blob);
+    const audio = new Audio(objectUrl);
     activeAudio = audio;
-    audio.onended = () => {
+    activeObjectUrl = objectUrl;
+    const finish = (error?: Error) => {
       if (activeAudio === audio) activeAudio = null;
-      resolve();
+      if (activeObjectUrl === objectUrl) activeObjectUrl = null;
+      URL.revokeObjectURL(objectUrl);
+      if (error) reject(error);
+      else resolve();
+    };
+    audio.onended = () => {
+      finish();
     };
     audio.onerror = () => {
-      if (activeAudio === audio) activeAudio = null;
-      reject(new Error(`TTS 音频播放失败${audio.error?.message ? `：${audio.error.message}` : '。'}`));
+      finish(new Error(`TTS 音频播放失败${audio.error?.message ? `：${audio.error.message}` : '。'}`));
     };
     void audio.play().catch((error: unknown) => {
-      if (activeAudio === audio) activeAudio = null;
-      reject(error instanceof Error ? error : new Error(String(error)));
+      finish(error instanceof Error ? error : new Error(String(error)));
     });
   });
 }
@@ -142,7 +154,7 @@ export default function ReadAloudButton({ text, settings, className, useDraftCon
 
     if (engine === 'tts-api') {
       try {
-        const source = await invoke<string>('synthesize_speech', {
+        const source = await invoke<{ bytes: number[]; mimeType: string }>('synthesize_speech', {
           text: text.trim(),
           ...(useDraftConfig ? {
             model: settings.ttsModel.trim(),
@@ -152,7 +164,7 @@ export default function ReadAloudButton({ text, settings, className, useDraftCon
           } : {}),
         });
         if (tokenRef.current !== activeToken || token !== activeToken) return;
-        await playAudio(source);
+        await playAudio(source.bytes, source.mimeType);
         if (tokenRef.current === token && token === activeToken) setPlaying(false);
         return;
       } catch (error) {

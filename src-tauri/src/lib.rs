@@ -1389,7 +1389,7 @@ async fn synthesize_speech(
     api_key: Option<String>,
     model: Option<String>,
     voice: Option<String>,
-) -> Result<String, String> {
+) -> Result<SynthesizedAudio, String> {
     let config = config_state.get();
     let api_key = api_key.unwrap_or(config.tts_api_key);
     let model = model.unwrap_or(config.tts_model);
@@ -1422,11 +1422,7 @@ async fn synthesize_speech(
         .join("tts");
     let cache_path = cache_dir.join(cache_name);
     if let Ok(audio) = tokio::fs::read(&cache_path).await {
-        use base64::Engine;
-        return Ok(format!(
-            "data:audio/mpeg;base64,{}",
-            base64::engine::general_purpose::STANDARD.encode(audio)
-        ));
+        return Ok(SynthesizedAudio { bytes: audio, mime_type: "audio/mpeg" });
     }
     let response = reqwest::Client::builder()
         .connect_timeout(std::time::Duration::from_secs(8))
@@ -1459,11 +1455,14 @@ async fn synthesize_speech(
     if tokio::fs::write(&temporary_path, &audio).await.is_ok() {
         let _ = tokio::fs::rename(&temporary_path, &cache_path).await;
     }
-    use base64::Engine;
-    Ok(format!(
-        "data:audio/mpeg;base64,{}",
-        base64::engine::general_purpose::STANDARD.encode(audio)
-    ))
+    Ok(SynthesizedAudio { bytes: audio.to_vec(), mime_type: "audio/mpeg" })
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SynthesizedAudio {
+    bytes: Vec<u8>,
+    mime_type: &'static str,
 }
 
 pub(crate) fn clamp_window_to_work_area(window: &tauri::WebviewWindow) -> Result<(), String> {
