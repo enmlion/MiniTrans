@@ -313,13 +313,18 @@ mod win {
             }
 
             if let Some(toolbar) = app.get_webview_window("toolbar") {
-                let height = toolbar
-                    .outer_size()
-                    .map(|size| size.height as i32)
-                    .unwrap_or(42);
+                let scale = toolbar.scale_factor().unwrap_or(1.0);
+                // The pill sits 28 logical pixels below the transparent window
+                // top to leave room for its hover tooltip.
+                let pill_inset = (28.0 * scale).round() as i32;
+                let pill_height = (36.0 * scale).round() as i32;
                 let mut position = tauri::PhysicalPosition::new(
                     release.x.saturating_add(8),
-                    release.y.saturating_sub(height).saturating_sub(6),
+                    release
+                        .y
+                        .saturating_sub(pill_height)
+                        .saturating_sub(8)
+                        .saturating_sub(pill_inset),
                 );
                 if let Ok(Some(monitor)) =
                     toolbar.monitor_from_point(release.x.into(), release.y.into())
@@ -329,8 +334,8 @@ mod win {
                         .position
                         .y
                         .saturating_add((12.0 * monitor.scale_factor()).round() as i32);
-                    if position.y < top {
-                        position.y = release.y.saturating_add(8);
+                    if position.y.saturating_add(pill_inset) < top {
+                        position.y = release.y.saturating_add(8).saturating_sub(pill_inset);
                     }
                 }
                 if let Ok(mut pending) = super::SELECTED.lock() {

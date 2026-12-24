@@ -278,3 +278,11 @@
 - 统一朗读按钮用于主窗口译文、词典词头、句子译文、纠错建议和 TTS 试听，切换朗读时停止已有 API 音频与系统语音。
 - 划词悬浮窗增加复制当前选中文本及展开主窗口操作，展开继续调用现有主窗口翻译流程。
 - Vite TypeScript 检查与 production build、Rust Release `cargo test`（27 项）、`cargo check` 和 `cargo build` 均通过；exe 已部署至 `src-tauri/target/release/minitrans.exe`。
+
+## 2026-12-25
+
+### 划词悬浮工具栏样式优化
+- 工具栏调整为 36px 胶囊布局，使用浅色细描边、双层阴影、统一按钮字重与图标尺寸，并强化翻译、复制、展开按钮的颜色层级和按压反馈。
+- 复制成功反馈缩短为 1.2 秒；展开按钮增加延迟 300ms 的悬停提示。
+- 为提示预留透明窗口空间，并按胶囊实际位置调整选区上方 8px 定位和顶部空间不足时的下方翻转。
+- Windows Release 构建成功并部署至 `src-tauri/target/release/minitrans.exe`；部署文件与 C 盘 Cargo Release 产物 SHA-256 一致。

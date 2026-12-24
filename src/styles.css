@@ -328,6 +328,129 @@ html[data-motion="off"] *, html[data-motion="off"] *::before, html[data-motion="
 .motion-segmented button { min-width: 42px; height: 27px; padding: 0 9px; border: 0; border-radius: 6px; background: transparent; color: #6e6e73; font-size: 12px; }
 .motion-segmented button.selected { background: #fff; color: #1d1d1f; box-shadow: 0 1px 3px rgba(0,0,0,.13); }
 @keyframes motion-enter { from { opacity: 0; transform: translateY(var(--motion-distance)) scale(var(--motion-scale)); } to { opacity: 1; transform: translateY(0) scale(1); } }
+
+/* Selection toolbar: the transparent window reserves room for the tooltip,
+   while the 36px pill stays exactly 8px from the selected text. */
+html[data-view="toolbar"] #root {
+  display: flex !important;
+  align-items: flex-start !important;
+  justify-content: center !important;
+  padding: 28px 6px 4px !important;
+}
+html[data-view="toolbar"] .toolbar-window {
+  box-sizing: border-box !important;
+  display: inline-flex !important;
+  width: max-content !important;
+  min-width: 0 !important;
+  max-width: 100% !important;
+  height: 36px !important;
+  min-height: 36px !important;
+  flex: 0 0 36px !important;
+  align-items: center !important;
+  justify-content: center !important;
+  gap: 0 !important;
+  padding: 4px 6px !important;
+  overflow: visible !important;
+  border: 1px solid rgba(15, 23, 42, .08) !important;
+  border-radius: 999px !important;
+  background: #fff !important;
+  color: #1e293b !important;
+  box-shadow: 0 4px 12px rgba(15, 23, 42, .08), 0 1px 2px rgba(15, 23, 42, .04) !important;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei UI", sans-serif !important;
+  font-size: 13px !important;
+  font-weight: 500 !important;
+  transition: box-shadow 120ms ease !important;
+}
+html[data-view="toolbar"] .toolbar-window:hover {
+  border-color: rgba(15, 23, 42, .08) !important;
+  background: #fff !important;
+  box-shadow: 0 4px 12px rgba(15, 23, 42, .08), 0 1px 2px rgba(15, 23, 42, .04) !important;
+}
+html[data-view="toolbar"] .toolbar-window .toolbar-action,
+html[data-view="toolbar"] .toolbar-window .toolbar-expand {
+  box-sizing: border-box !important;
+  display: inline-flex !important;
+  flex: 0 0 auto !important;
+  align-items: center !important;
+  justify-content: center !important;
+  gap: 5px !important;
+  height: 28px !important;
+  min-width: 0 !important;
+  padding: 5px 10px !important;
+  border: 0 !important;
+  border-radius: 6px !important;
+  background: transparent !important;
+  color: #1e293b !important;
+  font-size: 13px !important;
+  font-weight: 500 !important;
+  line-height: 1 !important;
+  white-space: nowrap !important;
+  transform-origin: center !important;
+  transition: color 120ms ease, background-color 120ms ease, transform 120ms ease !important;
+}
+html[data-view="toolbar"] .toolbar-window .toolbar-action svg,
+html[data-view="toolbar"] .toolbar-window .toolbar-expand svg {
+  width: 16px !important;
+  height: 16px !important;
+  flex: 0 0 16px !important;
+  stroke-width: 1.75 !important;
+}
+html[data-view="toolbar"] .toolbar-window .toolbar-translate svg { color: #1677ff !important; }
+html[data-view="toolbar"] .toolbar-window .toolbar-translate:hover { background: rgba(22, 119, 255, .08) !important; }
+html[data-view="toolbar"] .toolbar-window .toolbar-copy,
+html[data-view="toolbar"] .toolbar-window .toolbar-expand { color: #64748b !important; }
+html[data-view="toolbar"] .toolbar-window .toolbar-copy:hover,
+html[data-view="toolbar"] .toolbar-window .toolbar-expand:hover { background: rgba(15, 23, 42, .05) !important; color: #1e293b !important; }
+html[data-view="toolbar"] .toolbar-window .toolbar-copy.is-copied,
+html[data-view="toolbar"] .toolbar-window .toolbar-copy.is-copied svg { color: #16a34a !important; }
+html[data-view="toolbar"] .toolbar-window .toolbar-action:active,
+html[data-view="toolbar"] .toolbar-window .toolbar-expand:active { transform: scale(.95) !important; }
+html[data-view="toolbar"] .toolbar-window .toolbar-divider {
+  width: 1px !important;
+  height: 14px !important;
+  flex: 0 0 1px !important;
+  margin: 0 2px !important;
+  border: 0 !important;
+  background: rgba(15, 23, 42, .1) !important;
+}
+html[data-view="toolbar"] .toolbar-expand-wrap {
+  position: relative !important;
+  display: inline-flex !important;
+  width: 28px !important;
+  height: 28px !important;
+  flex: 0 0 28px !important;
+  align-items: center !important;
+  justify-content: center !important;
+}
+html[data-view="toolbar"] .toolbar-window .toolbar-expand { width: 28px !important; height: 28px !important; padding: 0 !important; }
+html[data-view="toolbar"] .toolbar-tooltip {
+  position: absolute !important;
+  z-index: 20 !important;
+  right: -2px !important;
+  bottom: calc(100% + 6px) !important;
+  width: max-content !important;
+  padding: 5px 8px !important;
+  border: 1px solid rgba(15, 23, 42, .08) !important;
+  border-radius: 6px !important;
+  background: #1e293b !important;
+  color: #fff !important;
+  font-size: 11px !important;
+  font-weight: 500 !important;
+  line-height: 1.2 !important;
+  white-space: nowrap !important;
+  pointer-events: none !important;
+  opacity: 0 !important;
+  visibility: hidden !important;
+  transform: translateY(2px) !important;
+  transition: opacity 120ms ease, transform 120ms ease, visibility 0s linear 120ms !important;
+}
+html[data-view="toolbar"] .toolbar-expand-wrap:hover .toolbar-tooltip,
+html[data-view="toolbar"] .toolbar-expand-wrap:focus-within .toolbar-tooltip {
+  opacity: 1 !important;
+  visibility: visible !important;
+  transform: translateY(0) !important;
+  transition-delay: 300ms, 300ms, 0s !important;
+}
 @keyframes motion-caret { from { opacity: .25; } to { opacity: 1; } }
 
 /* Four compact first-token loading styles. The fixed 56px canvas avoids window jumps. */
