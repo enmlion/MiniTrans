@@ -19,19 +19,27 @@ Windows 桌面端划词翻译与本地词典工具，基于 **Tauri v2 + Rust + 
 
 ### 主界面
 
-![image-20261224125910315](D:\Typora\Profile\typora-user-images\image-20261224125910315.png)
+<img width="800" height="600" alt="image" src="https://github.com/user-attachments/assets/d8eb5377-a72e-4ce6-ac41-497e36821b43" />
+
 
 ### 翻译服务
+<img width="800" height="675" alt="image" src="https://github.com/user-attachments/assets/ef02deb8-5ec7-41ee-b9b7-e26f268b4843" />
 
-![image-20261224125923282](D:\Typora\Profile\typora-user-images\image-20261224125923282.png)
+
 
 ### 提示词
 
-![image-20261224130000930](D:\Typora\Profile\typora-user-images\image-20261224130000930.png)
+<img width="800" height="600" alt="image" src="https://github.com/user-attachments/assets/31346499-d373-4aca-a839-701b23c2d838" />
+
 
 ### 常规偏好
 
+<img width="800" height="1361" alt="image" src="https://github.com/user-attachments/assets/21dd1fbf-7d3a-4474-b472-1934185ae4b2" />
 
+
+### 外观与动效
+
+<img width="800" height="600" alt="image" src="https://github.com/user-attachments/assets/2392f9c8-b738-46ee-bf59-daf25fe83152" />
 
 ## 开发与构建
 
