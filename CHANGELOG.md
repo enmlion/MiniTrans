@@ -281,6 +281,10 @@
 
 ## 2026-12-25
 
+### TTS 密码框按钮错位
+- TTS API Key 输入框的显示/隐藏与清空按钮分别定位，避免两个自定义按钮共用右侧位置重叠。
+- 为输入文本预留足够右边距，Edge/WebView2 原生密码 reveal/clear 仍保持隐藏。
+
 ### DashScope Qwen TTS WebSocket
 - 按 `aliyuncs.com` Host 自动选择 DashScope WebSocket 协议，原有 OpenAI 兼容 `/audio/speech` 分支继续保留。
 - 新增 Rustls WebSocket 客户端和 UUID v4 task id；按 run-task、task-started、continue-task、finish-task、task-finished 顺序合成并拼接 MP3 Binary 帧。
