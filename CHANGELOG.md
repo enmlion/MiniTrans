@@ -300,3 +300,4 @@
 ### 划词翻译 SQLite 缓存
 - 通用 `translate` 路径复用 `ai_explanations` 表，按来源检测、目标语言、API 模式、模型、提示词/端点和 trim 后原文隔离缓存；命中时跳过网络请求，成功非空结果写入或覆盖。
 - 弹窗刷新按钮传入 `force_refresh: true`，绕过读取并重算覆盖对应缓存；词典讲解、句子快捷工具和 TTS 缓存路径保持独立。
+- 根据该改动重建并部署 Windows Release exe；构建产物与部署文件 SHA-256 一致。
