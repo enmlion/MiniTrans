@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { listen } from '@tauri-apps/api/event';
-import { getCurrentWindow } from '@tauri-apps/api/window';
+import { currentMonitor, getCurrentWindow } from '@tauri-apps/api/window';
 import { invoke } from '@tauri-apps/api/core';
 import { Check, Copy, Languages, LoaderCircle, Pin, PinOff, RotateCw } from 'lucide-react';
 import SettingsView from './views/SettingsView';
@@ -119,10 +119,14 @@ function App() {
   useLayoutEffect(() => {
     if (view !== 'translator' || !resultRef.current) return;
     const element = resultRef.current;
-    const sourceElement = element.closest('.lookup-card')?.querySelector<HTMLElement>('.lookup-source');
+    const card = element.closest<HTMLElement>('.lookup-card');
+    const scrollElement = resultScrollRef.current;
+    if (!card || !scrollElement) return;
+    const sourceElement = card.querySelector<HTMLElement>('.lookup-source');
+    let disposed = false;
+    let unlistenMoved: (() => void) | undefined;
+    let unlistenScale: (() => void) | undefined;
     const getChromeHeight = () => {
-      const card = element.closest('.lookup-card');
-      if (!card) return 118;
       const selectors = ['.lookup-header', '.lookup-language-bar', '.lookup-footer', ':scope > [role="separator"]'];
       const chrome = selectors.reduce((total, selector) => {
         const node = card.querySelector<HTMLElement>(selector);
@@ -132,31 +136,48 @@ function App() {
       return Math.ceil(chrome + sourceHeight);
     };
     const resize = () => {
-      const maxHeight = Math.min(560, Math.max(240, Math.floor(window.screen.availHeight - 24)));
-      maxWindowHeight.current = maxHeight;
+      const maxHeight = maxWindowHeight.current;
       const chromeHeight = getChromeHeight();
-      const rawHeight = chromeHeight + Math.ceil(element.getBoundingClientRect().height);
-      const overflows = rawHeight > maxHeight;
-      if (resultScrollRef.current) resultScrollRef.current.dataset.overflow = overflows ? 'true' : 'false';
-      const bufferedHeight = rawHeight < maxHeight ? rawHeight + 4 : maxHeight;
-      const proposedHeight = Math.max(240, Math.min(maxHeight, bufferedHeight));
-      latestHeight.current = Math.max(lastHeight.current || 240, proposedHeight);
+      const maxResultHeight = Math.max(0, maxHeight - chromeHeight);
+      card.style.setProperty('--translation-result-max-height', `${maxResultHeight}px`);
+      scrollElement.dataset.overflow = element.scrollHeight > maxResultHeight + 1 ? 'true' : 'false';
+      const actualHeight = Math.ceil(card.getBoundingClientRect().height);
+      const minimumHeight = Math.min(140, maxHeight);
+      latestHeight.current = Math.min(maxHeight, Math.max(minimumHeight, actualHeight));
       const nextHeight = latestHeight.current;
-      if (lastHeight.current > 0 && Math.abs(nextHeight - lastHeight.current) < 6) return;
-      if (nextHeight === lastHeight.current) return;
+      if (lastHeight.current > 0 && Math.abs(nextHeight - lastHeight.current) < 2) return;
       if (resizeTimer.current !== null) return;
       resizeTimer.current = window.setTimeout(() => {
         resizeTimer.current = null;
         const target = latestHeight.current;
         if (target === lastHeight.current) return;
-        if (target < lastHeight.current) return;
         lastHeight.current = target;
         void invoke('resize_translation_window', { height: target }).catch(() => {});
-      }, 100);
+      }, 80);
     };
-    resize();
+    const updateMonitorBounds = async () => {
+      try {
+        const monitor = await currentMonitor();
+        if (disposed) return;
+        if (monitor) {
+          const availableHeight = Math.floor(monitor.workArea.size.height / monitor.scaleFactor) - 24;
+          maxWindowHeight.current = Math.max(1, Math.min(560, availableHeight));
+        }
+      } catch { /* Rust still clamps the final window size to the work area. */ }
+      resize();
+    };
+    void updateMonitorBounds();
+    void getCurrentWindow().onMoved(() => { void updateMonitorBounds(); }).then((unlisten) => {
+      if (disposed) unlisten();
+      else unlistenMoved = unlisten;
+    }).catch(() => {});
+    void getCurrentWindow().onScaleChanged(() => { void updateMonitorBounds(); }).then((unlisten) => {
+      if (disposed) unlisten();
+      else unlistenScale = unlisten;
+    }).catch(() => {});
     const observer = new ResizeObserver(resize);
     observer.observe(element);
+    observer.observe(card);
     if (sourceElement) observer.observe(sourceElement);
     const mutationObserver = new MutationObserver(resize);
     mutationObserver.observe(element, { childList: true, subtree: true, characterData: true });
@@ -164,6 +185,9 @@ function App() {
       mutationObserver.observe(sourceElement, { childList: true, subtree: true, characterData: true });
     }
     return () => {
+      disposed = true;
+      unlistenMoved?.();
+      unlistenScale?.();
       observer.disconnect();
       mutationObserver.disconnect();
       if (resizeTimer.current !== null) window.clearTimeout(resizeTimer.current);
@@ -236,12 +260,12 @@ function App() {
       streamFlushTimer.current = null;
     }
     lastHeight.current = 0;
-    latestHeight.current = 240;
+    latestHeight.current = 180;
     if (resizeTimer.current !== null) {
       window.clearTimeout(resizeTimer.current);
       resizeTimer.current = null;
     }
-    void invoke('resize_translation_window', { height: 240 }).catch(() => {});
+    void invoke('resize_translation_window', { height: 180 }).catch(() => {});
     setBusy(true); streamedText.current = ''; setTranslation(''); setNotice('');
     try {
       const result = await invoke<string>('translate', { text: source, requestId: id, targetLanguage, forceSentenceTranslation });
@@ -320,7 +344,7 @@ function App() {
     if (draft.trim()) await translate(draft, targetLanguage, isSentenceSelection(draft));
   }
 
-  if (view === 'toolbar') return <ToolbarView onTranslate={() => { void invoke('show_translation_window').catch(console.error); }} onExpand={(selection) => { if (selection.trim()) void invoke('show_dictionary_with_selection', { text: selection }).catch(console.error); }} />;
+  if (view === 'toolbar') return <ToolbarView onTranslate={() => { void invoke('show_translation_window').catch((error) => console.error('打开划词翻译卡片失败', error)); }} onExpand={() => { void invoke('show_dictionary_with_selection').catch((error) => console.error('在主窗口展开划词结果失败', error)); }} />;
   if (view === 'settings') return <SettingsView config={config} savedDictionaryDifficulty={savedConfig.dictionaryDifficulty} onResetDraft={() => {
     setConfig(savedConfig);
     setModels(savedConfig.apiProfiles[savedConfig.apiMode]?.models ?? []);

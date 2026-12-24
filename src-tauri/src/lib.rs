@@ -313,9 +313,9 @@ fn dictionary_chinese_term_explanation_prompt(mode: &str) -> String {
 }
 
 fn contains_chinese(text: &str) -> bool {
-    text.chars().any(|character| {
-        matches!(character as u32, 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF)
-    })
+    text.chars().any(
+        |character| matches!(character as u32, 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF),
+    )
 }
 
 fn english_expression_correction_prompt(mode: &str) -> String {
@@ -334,14 +334,17 @@ fn english_expression_correction_prompt(mode: &str) -> String {
 
 fn is_english_expression_candidate(text: &str) -> bool {
     !contains_chinese(text)
-        && text.split_whitespace().filter(|word| !word.is_empty()).count() >= 2
-        && text.chars().any(|character| character.is_ascii_alphabetic())
+        && text
+            .split_whitespace()
+            .filter(|word| !word.is_empty())
+            .count()
+            >= 2
+        && text
+            .chars()
+            .any(|character| character.is_ascii_alphabetic())
 }
 
-fn parse_expression_correction(
-    original: &str,
-    response: &str,
-) -> Option<ExpressionCorrection> {
+fn parse_expression_correction(original: &str, response: &str) -> Option<ExpressionCorrection> {
     let start = response.find('{')?;
     let end = response.rfind('}')?;
     let parsed: ExpressionCorrectionModelResponse =
@@ -393,16 +396,18 @@ fn parse_sentence_tool_result(tool: &str, response: &str) -> Result<SentenceTool
         return Err("工具响应类型不匹配，请重试。".into());
     }
     match tool {
-        "grammar" if result
-            .markdown
-            .as_ref()
-            .is_some_and(|markdown| !markdown.trim().is_empty()) => {}
-        "upgrade" if result.versions.len() == 2
-            && result.versions.iter().all(|version| {
-                !version.label.trim().is_empty()
-                    && !version.text.trim().is_empty()
-                    && !version.explanation.trim().is_empty()
-            }) => {}
+        "grammar"
+            if result
+                .markdown
+                .as_ref()
+                .is_some_and(|markdown| !markdown.trim().is_empty()) => {}
+        "upgrade"
+            if result.versions.len() == 2
+                && result.versions.iter().all(|version| {
+                    !version.label.trim().is_empty()
+                        && !version.text.trim().is_empty()
+                        && !version.explanation.trim().is_empty()
+                }) => {}
         "grammar" => return Err("语法拆解未返回有效内容，请重试。".into()),
         "upgrade" => return Err("写作升级未返回两个完整版本，请重试。".into()),
         _ => return Err("未知的句子工具类型。".into()),
@@ -420,9 +425,9 @@ fn parse_sentence_tool_result(tool: &str, response: &str) -> Result<SentenceTool
 }
 
 fn dictionary_translation_target_language(direction: &str, source_text: &str) -> &'static str {
-    if source_text.chars().any(|character| {
-        matches!(character as u32, 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF)
-    }) {
+    if source_text.chars().any(
+        |character| matches!(character as u32, 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF),
+    ) {
         // A Chinese character is an explicit source-language signal. Keep the
         // route Chinese-to-English even if the visible selector is stale or set
         // to the reverse direction.
@@ -437,7 +442,9 @@ fn dictionary_translation_target_language(direction: &str, source_text: &str) ->
 
 fn dictionary_chinese_translation_prompt(mode: &str, style: &str, user_prompt: &str) -> String {
     let learning_note = match mode {
-        "elementary" | "primary" => "小学模式：译文后最多补充一句很简单的中文提示，帮助理解日常用法；",
+        "elementary" | "primary" => {
+            "小学模式：译文后最多补充一句很简单的中文提示，帮助理解日常用法；"
+        }
         "middle" => "初中模式：译文后最多补充一句中文提示，点出一个常见搭配或基础用法；",
         "high" => "高中模式：译文后最多补充一句中文提示，必要时说明常见语境或易混表达；",
         "university" => "大学模式：译文后最多补充一句中文提示，必要时说明语义细微差别或正式语体；",
@@ -472,11 +479,10 @@ mod dictionary_explanation_tests {
     use super::{
         dictionary_cache_key, dictionary_chinese_term_explanation_prompt,
         dictionary_chinese_term_lookup_prompt, dictionary_chinese_translation_prompt,
-        dictionary_explanation_prompt, english_expression_correction_prompt,
-        is_english_expression_candidate, parse_expression_correction,
-        parse_sentence_tool_result, sentence_tool_prompt,
-        dictionary_translation_style_guidance, dictionary_translation_target_language,
-        selection_sentence_prompt,
+        dictionary_explanation_prompt, dictionary_translation_style_guidance,
+        dictionary_translation_target_language, english_expression_correction_prompt,
+        is_english_expression_candidate, parse_expression_correction, parse_sentence_tool_result,
+        selection_sentence_prompt, sentence_tool_prompt,
     };
     use crate::config::AppConfig;
 
@@ -562,7 +568,9 @@ mod dictionary_explanation_tests {
         assert!(prompt.contains("I like cat` 应改为 `I like cats."));
         assert!(prompt.contains("1 至 2 句"));
         assert!(is_english_expression_candidate("I like cat"));
-        assert!(is_english_expression_candidate("He go to school yesterday."));
+        assert!(is_english_expression_candidate(
+            "He go to school yesterday."
+        ));
         assert!(!is_english_expression_candidate("我喜欢猫。"));
         assert!(!is_english_expression_candidate("run"));
 
@@ -578,10 +586,7 @@ mod dictionary_explanation_tests {
         );
         assert!(tense.is_some_and(|correction| correction.has_error));
 
-        let natural = parse_expression_correction(
-            "I like cats.",
-            r#"{"has_error":false}"#,
-        );
+        let natural = parse_expression_correction("I like cats.", r#"{"has_error":false}"#);
         assert!(natural.is_none());
     }
 
@@ -1091,9 +1096,9 @@ async fn translate_dictionary_text(
     let cancelled = translation.0.begin(request_id);
     let mut config = state.get();
     config.target_language = dictionary_translation_target_language(&direction, &text).into();
-    let source_has_chinese = text.chars().any(|character| {
-        matches!(character as u32, 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF)
-    });
+    let source_has_chinese = text.chars().any(
+        |character| matches!(character as u32, 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF),
+    );
     config.system_prompt = if source_has_chinese {
         dictionary_chinese_translation_prompt(
             &config.dictionary_difficulty,
@@ -1202,17 +1207,14 @@ async fn run_sentence_tool(
     }
     let config = config_state.get();
     if config.api_mode == config::ApiMode::Youdao {
-        return Err("句子快捷工具需要大模型 API，请切换到 OpenAI 兼容、Claude 或 Gemini 服务。".into());
+        return Err(
+            "句子快捷工具需要大模型 API，请切换到 OpenAI 兼容、Claude 或 Gemini 服务。".into(),
+        );
     }
     let prompt = sentence_tool_prompt(&tool, &config.dictionary_difficulty)?;
     let cache_query = format!("sentence-tool:{tool}:{}", text.trim());
     let cache_mode = format!("{}:{tool}", config.dictionary_difficulty);
-    let cache_key = dictionary_cache_key(
-        &config,
-        &cache_query,
-        "句子快捷工具",
-        &cache_mode,
-    );
+    let cache_key = dictionary_cache_key(&config, &cache_query, "句子快捷工具", &cache_mode);
     if let Some(cached) = dictionary.cached_explanation(&cache_key)? {
         if let Ok(result) = parse_sentence_tool_result(&tool, &cached) {
             return Ok(result);
@@ -1245,12 +1247,7 @@ async fn run_sentence_tool(
     let result = parse_sentence_tool_result(&tool, &response?)?;
     if let Ok(serialized) = serde_json::to_string(&result) {
         let cache_query = format!("sentence-tool:{tool}:{}", text.trim());
-        let cache_key = dictionary_cache_key(
-            &config,
-            &cache_query,
-            "句子快捷工具",
-            &cache_mode,
-        );
+        let cache_key = dictionary_cache_key(&config, &cache_query, "句子快捷工具", &cache_mode);
         if let Err(error) = dictionary.save_explanation(&cache_key, &cache_query, &serialized) {
             startup_log(&format!("sentence_tool cache write failed: {error}"));
         }
@@ -1440,14 +1437,17 @@ fn get_toolbar_selection() -> Result<Option<String>, String> {
 }
 
 #[tauri::command]
-fn show_dictionary_with_selection(app: tauri::AppHandle, text: String) -> Result<(), String> {
+fn show_dictionary_with_selection(app: tauri::AppHandle) -> Result<(), String> {
+    let text = selection::peek_selection()?
+        .filter(|text| !text.trim().is_empty())
+        .ok_or_else(|| "没有可展开的选中文本，请重新选中后重试。".to_string())?;
     let text = text.trim();
     if text.is_empty() {
         return Err("没有可查询的选中文本".into());
     }
-    if let Ok(mut pending) = PENDING_DICTIONARY_SELECTION.lock() {
-        *pending = Some(text.to_owned());
-    }
+    *PENDING_DICTIONARY_SELECTION
+        .lock()
+        .map_err(|_| "主窗口选区暂存状态不可用。".to_string())? = Some(text.to_owned());
     if let Some(toolbar) = app.get_webview_window("toolbar") {
         toolbar.hide().map_err(|error| error.to_string())?;
     }
@@ -1616,7 +1616,10 @@ async fn translate(
     let cancelled = translation.begin(request_id);
     let mut config = state.get();
     if let Some(target) = target_language.filter(|target| {
-        matches!(target.as_str(), "中文（简体）" | "英语" | "日语" | "韩语" | "法语" | "德语")
+        matches!(
+            target.as_str(),
+            "中文（简体）" | "英语" | "日语" | "韩语" | "法语" | "德语"
+        )
     }) {
         config.target_language = target;
     }
@@ -1665,17 +1668,25 @@ fn resize_translation_window(app: tauri::AppHandle, height: f64) -> Result<(), S
     let window = app
         .get_webview_window("translator")
         .ok_or_else(|| "translator window is unavailable".to_string())?;
-    let scale = window.scale_factor().map_err(|error| error.to_string())?;
-    let width = 384.0;
-    let max_height = window
+    let monitor = window
         .current_monitor()
         .map_err(|error| error.to_string())?
-        .map(|monitor| monitor.work_area().size.height as f64 / scale - 24.0)
-        .unwrap_or(560.0)
-        .min(560.0);
-    let target = height.clamp(240.0, max_height.max(240.0));
+        .or(window
+            .primary_monitor()
+            .map_err(|error| error.to_string())?)
+        .ok_or_else(|| "无法获取翻译弹窗所在显示器的工作区。".to_string())?;
+    let scale = monitor.scale_factor();
+    let work_area = monitor.work_area();
+    let max_width = (work_area.size.width as f64 / scale - 24.0)
+        .min(384.0)
+        .max(1.0);
+    let max_height = (work_area.size.height as f64 / scale - 24.0)
+        .min(560.0)
+        .max(1.0);
+    let minimum_height = 140.0_f64.min(max_height);
+    let target = height.clamp(minimum_height, max_height);
     window
-        .set_size(tauri::LogicalSize::new(width, target))
+        .set_size(tauri::LogicalSize::new(max_width, target))
         .map_err(|error| error.to_string())?;
     clamp_window_to_work_area(&window)
 }

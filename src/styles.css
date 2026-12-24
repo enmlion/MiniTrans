@@ -2373,3 +2373,47 @@ html[data-view="settings"] .settings-workspace:not(:has(.dictionary-panel.active
   height: 58px !important;
   min-height: 58px !important;
 }
+
+/* Let the selection translation card follow its content and cap only its result scroll area. */
+html[data-view="translator"],
+html[data-view="translator"] body,
+html[data-view="translator"] #root {
+  height: auto !important;
+  min-height: 0 !important;
+  overflow: hidden !important;
+}
+html[data-view="translator"] body { min-width: 0 !important; }
+html[data-view="translator"] #root {
+  display: block !important;
+  width: 100% !important;
+  margin: 0 !important;
+  padding: 0 !important;
+}
+html[data-view="translator"] .lookup-card {
+  width: 100% !important;
+  height: auto !important;
+  min-height: 0 !important;
+  max-height: none !important;
+  overflow: hidden !important;
+}
+html[data-view="translator"] .lookup-content {
+  display: block !important;
+  flex: 0 0 auto !important;
+  min-height: 0 !important;
+  padding: 0 !important;
+  overflow: visible !important;
+}
+html[data-view="translator"] .lookup-result-scroll {
+  display: block !important;
+  flex: 0 0 auto !important;
+  width: 100% !important;
+  min-height: 0 !important;
+  max-height: var(--translation-result-max-height, 400px) !important;
+  overflow-x: hidden !important;
+  overflow-y: auto !important;
+}
+html[data-view="translator"] .lookup-footer {
+  flex: 0 0 auto !important;
+  height: 48px !important;
+  min-height: 48px !important;
+}

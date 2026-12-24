@@ -2,6 +2,8 @@
 
 以下目录树列出项目源码和关键配置文件。依赖、构建输出、数据库和运行缓存不在此清单中。
 
+当前共 **47 个文件**，其中项目根目录 13 个、`src/` 17 个、`src-tauri/` 17 个。
+
 ```text
 MiniTrans/
 ├── .gitignore
@@ -12,6 +14,8 @@ MiniTrans/
 ├── package.json
 ├── pnpm-workspace.yaml
 ├── postcss.config.js
+├── README.md
+├── SOURCE_TREE.md
 ├── tailwind.config.js
 ├── tsconfig.json
 ├── vite.config.ts
@@ -23,6 +27,7 @@ MiniTrans/
 │   ├── components/
 │   │   ├── AnimatedMarkdown.tsx
 │   │   ├── DictionaryTranslation.tsx
+│   │   ├── ReadAloudButton.tsx
 │   │   ├── TranslationLoading.tsx
 │   │   └── ui/
 │   │       ├── button.tsx

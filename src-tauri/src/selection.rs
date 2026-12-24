@@ -23,7 +23,6 @@ pub fn install(_app: &tauri::AppHandle) -> Result<(), String> {
 
 #[cfg(windows)]
 mod win {
-    use arboard::SetExtWindows;
     use std::{
         sync::{
             atomic::{AtomicUsize, Ordering},
@@ -47,9 +46,16 @@ mod win {
         },
     };
     use windows_sys::Win32::{
-        Foundation::{CloseHandle, HWND, LPARAM, LRESULT, WPARAM},
+        Foundation::{
+            CloseHandle, GetLastError, GlobalFree, SetLastError, HWND, LPARAM, LRESULT, WPARAM,
+        },
         System::{
-            DataExchange::{GetClipboardOwner, GetClipboardSequenceNumber},
+            DataExchange::{
+                CloseClipboard, EmptyClipboard, EnumClipboardFormats, GetClipboardData,
+                GetClipboardOwner, GetClipboardSequenceNumber, OpenClipboard,
+                RegisterClipboardFormatW, SetClipboardData,
+            },
+            Memory::{GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE},
             Threading::{
                 OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
                 PROCESS_QUERY_LIMITED_INFORMATION,
@@ -61,16 +67,17 @@ mod win {
                 KEYBDINPUT, KEYEVENTF_KEYUP, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
             },
             WindowsAndMessaging::{
-                CallNextHookEx, DispatchMessageW, GetAncestor, GetCursorInfo, GetForegroundWindow,
-                GetMessageW, GetSystemMetrics, GetWindowThreadProcessId, LoadCursorW,
-                SendMessageTimeoutW, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx,
-                WindowFromPoint, CURSORINFO, CURSOR_SHOWING, GA_ROOT, HTBORDER, HTBOTTOM,
-                HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTCLOSE, HTHSCROLL, HTLEFT, HTMAXBUTTON,
-                HTMENU, HTMINBUTTON, HTRIGHT, HTSIZE, HTSYSMENU, HTTOP, HTTOPLEFT, HTTOPRIGHT,
-                HTVSCROLL, IDC_CROSS, IDC_SIZE, IDC_SIZEALL, IDC_SIZENESW, IDC_SIZENS,
-                IDC_SIZENWSE, IDC_SIZEWE, LLMHF_INJECTED, MSG, MSLLHOOKSTRUCT, SMTO_ABORTIFHUNG,
-                SMTO_BLOCK, SMTO_ERRORONEXIT, SM_CXDOUBLECLK, SM_CYDOUBLECLK, WH_MOUSE_LL,
-                WM_LBUTTONDOWN, WM_LBUTTONUP, WM_NCHITTEST, WM_QUIT,
+                CallNextHookEx, CopyImage, DispatchMessageW, GetAncestor, GetCursorInfo,
+                GetForegroundWindow, GetMessageW, GetSystemMetrics, GetWindowThreadProcessId,
+                LoadCursorW, SendMessageTimeoutW, SetWindowsHookExW, TranslateMessage,
+                UnhookWindowsHookEx, WindowFromPoint, CURSORINFO, CURSOR_SHOWING, GA_ROOT,
+                HTBORDER, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTCLOSE, HTHSCROLL,
+                HTLEFT, HTMAXBUTTON, HTMENU, HTMINBUTTON, HTRIGHT, HTSIZE, HTSYSMENU, HTTOP,
+                HTTOPLEFT, HTTOPRIGHT, HTVSCROLL, IDC_CROSS, IDC_SIZE, IDC_SIZEALL, IDC_SIZENESW,
+                IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE, IMAGE_BITMAP, LLMHF_INJECTED,
+                LR_CREATEDIBSECTION, MSG, MSLLHOOKSTRUCT, SMTO_ABORTIFHUNG, SMTO_BLOCK,
+                SMTO_ERRORONEXIT, SM_CXDOUBLECLK, SM_CYDOUBLECLK, WH_MOUSE_LL, WM_LBUTTONDOWN,
+                WM_LBUTTONUP, WM_NCHITTEST, WM_QUIT,
             },
         },
     };
@@ -296,7 +303,7 @@ mod win {
             let text = if let Some(text) = text {
                 Some(text)
             } else {
-                copy_selection(release, pid)
+                copy_selection(&app, release, pid)
             };
             let Some(text) = text else {
                 continue;
@@ -581,7 +588,254 @@ mod win {
         }
     }
 
-    fn copy_selection(event: MouseEvent, pid: u32) -> Option<String> {
+    #[derive(Debug)]
+    enum ClipboardFormatBackup {
+        Global { format: u32, bytes: Vec<u8> },
+        Bitmap { format: u32, handle: isize },
+    }
+
+    struct ClipboardBackup(Vec<ClipboardFormatBackup>);
+
+    impl Drop for ClipboardBackup {
+        fn drop(&mut self) {
+            for format in &self.0 {
+                if let ClipboardFormatBackup::Bitmap { handle, .. } = format {
+                    unsafe { windows_sys::Win32::Graphics::Gdi::DeleteObject(*handle as _) };
+                }
+            }
+        }
+    }
+
+    impl ClipboardBackup {
+        fn capture(owner: HWND) -> Result<(Self, u32), String> {
+            if unsafe { OpenClipboard(owner) } == 0 {
+                return Err(format!(
+                    "cannot open clipboard for backup: {}",
+                    std::io::Error::last_os_error()
+                ));
+            }
+            let captured = (|| {
+                let mut backup = ClipboardBackup(Vec::new());
+                let mut format = 0;
+                let mut total_bytes = 0usize;
+                loop {
+                    unsafe { SetLastError(0) };
+                    let next = unsafe { EnumClipboardFormats(format) };
+                    if next == 0 {
+                        if unsafe { GetLastError() } != 0 {
+                            return Err("cannot enumerate all clipboard formats".to_string());
+                        }
+                        break;
+                    }
+                    let handle = unsafe { GetClipboardData(next) };
+                    if handle.is_null() {
+                        return Err(format!("cannot read clipboard format {next}"));
+                    }
+                    if next == 2 || next == 130 {
+                        let bitmap =
+                            unsafe { CopyImage(handle, IMAGE_BITMAP, 0, 0, LR_CREATEDIBSECTION) };
+                        if bitmap.is_null() {
+                            return Err(format!("cannot back up clipboard bitmap format {next}"));
+                        }
+                        backup.0.push(ClipboardFormatBackup::Bitmap {
+                            format: next,
+                            handle: bitmap as isize,
+                        });
+                    } else {
+                        let size = unsafe { GlobalSize(handle) };
+                        if size == 0 || total_bytes.saturating_add(size) > 512 * 1024 * 1024 {
+                            return Err(format!(
+                                "clipboard format {next} is not safely restorable as global memory"
+                            ));
+                        }
+                        let data = unsafe { GlobalLock(handle) };
+                        if data.is_null() {
+                            return Err(format!("cannot lock clipboard format {next}"));
+                        }
+                        let bytes =
+                            unsafe { std::slice::from_raw_parts(data.cast::<u8>(), size) }.to_vec();
+                        unsafe { GlobalUnlock(handle) };
+                        total_bytes += size;
+                        backup.0.push(ClipboardFormatBackup::Global {
+                            format: next,
+                            bytes,
+                        });
+                    }
+                    format = next;
+                }
+                Ok((backup, unsafe { GetClipboardSequenceNumber() }))
+            })();
+            unsafe { CloseClipboard() };
+            captured
+        }
+
+        fn restore(&self, owner: HWND) -> Result<(), String> {
+            if unsafe { OpenClipboard(owner) } == 0 {
+                return Err(format!(
+                    "cannot open clipboard for restore: {}",
+                    std::io::Error::last_os_error()
+                ));
+            }
+            let restored = (|| {
+                // Exclude the temporary Ctrl+C payload from Windows clipboard history before
+                // replacing it. Windows cannot remove an item already saved in Win+V.
+                if !set_history_exclusion_marker() {
+                    crate::startup_log("selection clipboard history exclusion marker unavailable");
+                }
+                if unsafe { EmptyClipboard() } == 0 {
+                    return Err("cannot clear temporary selection from clipboard".to_string());
+                }
+                for item in &self.0 {
+                    match item {
+                        ClipboardFormatBackup::Global { format, bytes } => {
+                            let memory = unsafe { GlobalAlloc(GMEM_MOVEABLE, bytes.len()) };
+                            if memory.is_null() {
+                                return Err(format!("cannot allocate clipboard format {format}"));
+                            }
+                            let destination = unsafe { GlobalLock(memory) };
+                            if destination.is_null() {
+                                unsafe { GlobalFree(memory) };
+                                return Err(format!("cannot lock clipboard format {format}"));
+                            }
+                            unsafe {
+                                std::ptr::copy_nonoverlapping(
+                                    bytes.as_ptr(),
+                                    destination.cast::<u8>(),
+                                    bytes.len(),
+                                );
+                                GlobalUnlock(memory);
+                            }
+                            if unsafe { SetClipboardData(*format, memory) }.is_null() {
+                                unsafe { GlobalFree(memory) };
+                                return Err(format!("cannot restore clipboard format {format}"));
+                            }
+                        }
+                        ClipboardFormatBackup::Bitmap { format, handle } => {
+                            let bitmap = unsafe {
+                                CopyImage(*handle as _, IMAGE_BITMAP, 0, 0, LR_CREATEDIBSECTION)
+                            };
+                            if bitmap.is_null() {
+                                return Err(format!("cannot duplicate clipboard bitmap {format}"));
+                            }
+                            if unsafe { SetClipboardData(*format, bitmap) }.is_null() {
+                                unsafe {
+                                    windows_sys::Win32::Graphics::Gdi::DeleteObject(bitmap as _)
+                                };
+                                return Err(format!("cannot restore clipboard bitmap {format}"));
+                            }
+                        }
+                    }
+                }
+                if !self.0.is_empty() && !set_history_exclusion_marker() {
+                    crate::startup_log("selection restore history exclusion marker unavailable");
+                }
+                Ok(())
+            })();
+            unsafe { CloseClipboard() };
+            restored
+        }
+    }
+
+    fn history_marker_format() -> u32 {
+        let name: Vec<u16> = "CanIncludeInClipboardHistory"
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        unsafe { RegisterClipboardFormatW(name.as_ptr()) }
+    }
+
+    fn set_history_exclusion_marker() -> bool {
+        let format = history_marker_format();
+        if format == 0 {
+            return false;
+        }
+        let memory = unsafe { GlobalAlloc(GMEM_MOVEABLE, std::mem::size_of::<u32>()) };
+        if memory.is_null() {
+            return false;
+        }
+        let destination = unsafe { GlobalLock(memory) };
+        if destination.is_null() {
+            unsafe { GlobalFree(memory) };
+            return false;
+        }
+        unsafe {
+            *destination.cast::<u32>() = 0;
+            GlobalUnlock(memory);
+        }
+        if unsafe { SetClipboardData(format, memory) }.is_null() {
+            unsafe { GlobalFree(memory) };
+            false
+        } else {
+            true
+        }
+    }
+
+    struct ClipboardRestoreGuard {
+        backup: ClipboardBackup,
+        owner: HWND,
+        target_pid: u32,
+        original_sequence: u32,
+        changed_sequence: Option<u32>,
+    }
+
+    impl ClipboardRestoreGuard {
+        fn observe_target_copy(&mut self) {
+            let sequence = unsafe { GetClipboardSequenceNumber() };
+            let clipboard_owner = unsafe { GetClipboardOwner() };
+            if sequence != self.original_sequence
+                && clipboard_owned_by_target(clipboard_owner, self.target_pid)
+            {
+                self.changed_sequence = Some(sequence);
+            }
+        }
+    }
+
+    impl Drop for ClipboardRestoreGuard {
+        fn drop(&mut self) {
+            self.observe_target_copy();
+            let Some(mut expected_sequence) = self.changed_sequence else {
+                return;
+            };
+            for attempt in 0..3 {
+                if unsafe { GetClipboardSequenceNumber() } != expected_sequence {
+                    return;
+                }
+                match self.backup.restore(self.owner) {
+                    Ok(()) => return,
+                    Err(error) => crate::startup_log(&format!(
+                        "selection clipboard restore attempt {} failed: {error}",
+                        attempt + 1
+                    )),
+                }
+                if attempt < 2 {
+                    thread::sleep(Duration::from_millis(20));
+                    // A failed restore may have already emptied the clipboard. Retry only while
+                    // MiniTrans still owns that partial restore, so another app's copy survives.
+                    let clipboard_owner = unsafe { GetClipboardOwner() };
+                    if clipboard_owner != self.owner
+                        && !clipboard_owned_by_target(clipboard_owner, self.target_pid)
+                    {
+                        return;
+                    }
+                    expected_sequence = unsafe { GetClipboardSequenceNumber() };
+                }
+            }
+        }
+    }
+
+    fn clipboard_owned_by_target(owner: HWND, pid: u32) -> bool {
+        window_process_id(owner) == Some(pid)
+            || (owner.is_null() && window_process_id(unsafe { GetForegroundWindow() }) == Some(pid))
+    }
+
+    fn clipboard_owner_window(app: &AppHandle) -> Option<HWND> {
+        app.get_webview_window("toolbar")
+            .or_else(|| app.get_webview_window("settings"))
+            .and_then(|window| window.hwnd().ok())
+            .map(|window| window.0)
+    }
+
+    fn copy_selection(app: &AppHandle, event: MouseEvent, pid: u32) -> Option<String> {
         if !gesture_is_current(event) {
             crate::startup_log("selection copy fallback skipped: foreground window changed");
             return None;
@@ -596,6 +850,16 @@ mod win {
             crate::startup_log("selection copy fallback skipped: foreground process changed");
             return None;
         }
+        let owner = clipboard_owner_window(app)?;
+        let (backup, seq_before) = match ClipboardBackup::capture(owner) {
+            Ok(snapshot) => snapshot,
+            Err(error) => {
+                crate::startup_log(&format!(
+                    "selection copy fallback skipped because clipboard backup failed: {error}"
+                ));
+                return None;
+            }
+        };
         let mut clipboard = match arboard::Clipboard::new() {
             Ok(clipboard) => clipboard,
             Err(error) => {
@@ -603,11 +867,6 @@ mod win {
                 return None;
             }
         };
-        let seq_before = unsafe { GetClipboardSequenceNumber() };
-        // Reading a bitmap or screenshot as text fails normally. That must not block the
-        // selection flow. Preserve text when it is available, otherwise let the sequence
-        // number determine whether Ctrl+C produced a new clipboard value.
-        let old_text = clipboard.get_text().ok();
         if unsafe { GetClipboardSequenceNumber() } != seq_before
             || !gesture_is_current(event)
             || [VK_CONTROL, VK_SHIFT, VK_MENU, VK_LWIN, VK_RWIN, b'C' as u16]
@@ -616,6 +875,13 @@ mod win {
         {
             return None;
         }
+        let mut restore = ClipboardRestoreGuard {
+            backup,
+            owner,
+            target_pid: pid,
+            original_sequence: seq_before,
+            changed_sequence: None,
+        };
         let inputs = [
             key_input(VK_CONTROL, false),
             key_input(b'C' as u16, false),
@@ -634,23 +900,34 @@ mod win {
                 "selection copy SendInput incomplete: sent {sent}/{} events",
                 inputs.len()
             ));
-            let release_keys = match sent {
-                1 | 3 => &inputs[3..],
-                2 => &inputs[2..],
-                _ => return None,
-            };
-            unsafe {
-                SendInput(
-                    release_keys.len() as u32,
-                    release_keys.as_ptr(),
-                    std::mem::size_of::<INPUT>() as i32,
-                );
+            if sent > 0 {
+                let release_keys = if sent >= 3 {
+                    &inputs[3..]
+                } else {
+                    &inputs[2..]
+                };
+                unsafe {
+                    SendInput(
+                        release_keys.len() as u32,
+                        release_keys.as_ptr(),
+                        std::mem::size_of::<INPUT>() as i32,
+                    );
+                }
+                let release_deadline = Instant::now() + Duration::from_millis(150);
+                while Instant::now() < release_deadline {
+                    restore.observe_target_copy();
+                    if restore.changed_sequence.is_some() {
+                        break;
+                    }
+                    thread::sleep(Duration::from_millis(15));
+                }
             }
             return None;
         }
         let deadline = Instant::now() + Duration::from_millis(150);
         loop {
             let sequence = unsafe { GetClipboardSequenceNumber() };
+            restore.observe_target_copy();
             if sequence != 0 && sequence != seq_before {
                 // An unrelated copy can also change the sequence number.
                 if window_process_id(unsafe { GetClipboardOwner() }) != Some(pid) {
@@ -658,20 +935,6 @@ mod win {
                 }
                 let copied_text = clipboard.get_text().ok();
                 if unsafe { GetClipboardSequenceNumber() } == sequence {
-                    if let Some(previous) = old_text
-                        .as_ref()
-                        .filter(|previous| copied_text.as_ref() != Some(*previous))
-                    {
-                        // Keep the original text and exclude the restoration write from history.
-                        let restore = clipboard.set().exclude_from_history();
-                        if unsafe { GetClipboardSequenceNumber() } == sequence {
-                            if let Err(error) = restore.text(previous.as_str()) {
-                                crate::startup_log(&format!(
-                                    "selection clipboard restore failed: {error}"
-                                ));
-                            }
-                        }
-                    }
                     return copied_text.filter(|text| !text.trim().is_empty());
                 }
             }
