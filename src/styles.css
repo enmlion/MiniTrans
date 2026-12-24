@@ -216,9 +216,6 @@ html[data-view="settings"] .system-prompt-card .system-prompt-header { display: 
 .secret-input-wrap { position: relative; min-width: 0; width: 100%; }
 .secret-input-wrap .secret-input { padding-right: 36px; }
 .secret-toggle { position: absolute; top: 50%; right: 5px; display: grid; width: 26px; height: 26px; place-items: center; padding: 0; border: 0; border-radius: 5px; background: transparent; color: #86868b; transform: translateY(-50%); }
-.tts-secret-input-wrap .secret-input { padding-right: 68px !important; }
-.tts-secret-input-wrap > .secret-toggle:first-of-type { right: 35px !important; }
-.tts-secret-input-wrap > .secret-toggle:last-of-type { right: 5px !important; }
 .secret-toggle:hover { background: #eceef2; color: #1d1d1f; }
 .secret-toggle:focus-visible { outline: 2px solid rgba(0,122,255,.55); outline-offset: 1px; }
 html[data-view="translator"] .lookup-card { display: flex !important; flex-direction: column !important; }
