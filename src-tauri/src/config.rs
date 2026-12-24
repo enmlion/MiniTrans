@@ -45,6 +45,64 @@ pub struct AppConfig {
     pub dictionary_difficulty: String,
     #[serde(default)]
     pub reasoning_enabled: bool,
+    #[serde(default = "default_reading_engine")]
+    pub reading_engine: String,
+    #[serde(default = "default_tts_base_url")]
+    pub tts_base_url: String,
+    #[serde(default)]
+    pub tts_api_key: String,
+    #[serde(default = "default_tts_model")]
+    pub tts_model: String,
+    #[serde(default = "default_tts_voice")]
+    pub tts_voice: String,
+}
+
+pub fn default_reading_engine() -> String {
+    "system".into()
+}
+
+pub fn default_tts_base_url() -> String {
+    "https://api.openai.com/v1".into()
+}
+
+pub fn default_tts_model() -> String {
+    "tts-1".into()
+}
+
+pub fn default_tts_voice() -> String {
+    "alloy".into()
+}
+
+pub fn normalize_tts_base_url(value: &str) -> Result<String, String> {
+    let mut base = value.trim().trim_end_matches('/').to_string();
+    for suffix in ["/v1/audio/speech", "/audio/speech"] {
+        if base.to_ascii_lowercase().ends_with(suffix) {
+            base.truncate(base.len() - suffix.len());
+            base = base.trim_end_matches('/').to_string();
+            break;
+        }
+    }
+    let mut url = reqwest::Url::parse(&base).map_err(|_| "TTS API Base URL 无效。".to_string())?;
+    if !matches!(url.scheme(), "https" | "http")
+        || (url.scheme() != "https"
+            && !matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "::1")))
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return Err("TTS Base URL 请使用 HTTPS；本机回环地址允许 HTTP。".into());
+    }
+    let path = url.path().trim_end_matches('/');
+    let speech_path = if path.ends_with("/v1") {
+        format!("{path}/audio/speech")
+    } else if path.is_empty() || path == "/" {
+        "/v1/audio/speech".to_string()
+    } else {
+        format!("{path}/v1/audio/speech")
+    };
+    url.set_path(&speech_path);
+    Ok(url.to_string())
 }
 
 pub fn default_dictionary_ai_mode() -> String {
@@ -119,6 +177,11 @@ impl Default for AppConfig {
             dictionary_ai_mode: default_dictionary_ai_mode(),
             dictionary_difficulty: default_dictionary_difficulty(),
             reasoning_enabled: false,
+            reading_engine: default_reading_engine(),
+            tts_base_url: default_tts_base_url(),
+            tts_api_key: String::new(),
+            tts_model: default_tts_model(),
+            tts_voice: default_tts_voice(),
         }
     }
 }
@@ -291,6 +354,13 @@ impl ConfigState {
         ) {
             return Err(invalid("词典讲解模式无效。".to_string()));
         }
+        if !matches!(config.reading_engine.as_str(), "system" | "tts-api") {
+            return Err(invalid("朗读引擎选项无效。".to_string()));
+        }
+        if config.tts_model.trim().is_empty() || config.tts_voice.trim().is_empty() {
+            return Err(invalid("请填写 TTS 模型名称和音色。".to_string()));
+        }
+        config.tts_base_url = normalize_tts_base_url(&config.tts_base_url).map_err(invalid)?;
         if config.api_host.trim().is_empty() {
             return Err(invalid("请填写 API 主机。".to_string()));
         }
@@ -379,6 +449,23 @@ mod tests {
             config.endpoint().unwrap().as_str(),
             "https://example.test/gateway/chat/completions"
         );
+    }
+
+    #[test]
+    fn normalizes_tts_speech_endpoint_and_rejects_insecure_remote_http() {
+        assert_eq!(
+            normalize_tts_base_url("https://example.test/v1/").unwrap(),
+            "https://example.test/v1/audio/speech"
+        );
+        assert_eq!(
+            normalize_tts_base_url("https://example.test/v1/audio/speech/").unwrap(),
+            "https://example.test/v1/audio/speech"
+        );
+        assert_eq!(
+            normalize_tts_base_url("http://localhost:8080").unwrap(),
+            "http://localhost:8080/v1/audio/speech"
+        );
+        assert!(normalize_tts_base_url("http://example.test/v1").is_err());
     }
 
     #[test]

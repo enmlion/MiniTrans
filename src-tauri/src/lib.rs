@@ -28,6 +28,48 @@ struct DictionaryAiState(TranslationState);
 struct DictionaryTextTranslationState(TranslationState);
 
 #[derive(Default)]
+struct ExpressionCorrectionState(TranslationState);
+
+#[derive(Default)]
+struct SentenceToolState(TranslationState);
+
+#[derive(Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ExpressionCorrection {
+    has_error: bool,
+    original: String,
+    problematic_text: Option<String>,
+    corrected: String,
+    reason: String,
+}
+
+#[derive(serde::Deserialize)]
+struct ExpressionCorrectionModelResponse {
+    has_error: bool,
+    problematic_text: Option<String>,
+    corrected: Option<String>,
+    reason: Option<String>,
+}
+
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SentenceToolResult {
+    tool: String,
+    #[serde(default)]
+    markdown: Option<String>,
+    #[serde(default)]
+    versions: Vec<WritingUpgrade>,
+}
+
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WritingUpgrade {
+    label: String,
+    text: String,
+    explanation: String,
+}
+
+#[derive(Default)]
 struct DictionaryDownloadState(Mutex<Option<(u32, Arc<AtomicBool>)>>);
 
 impl DictionaryDownloadState {
@@ -144,6 +186,11 @@ fn get_config(state: State<'_, config::ConfigState>) -> AppConfig {
 }
 
 #[tauri::command]
+fn get_reading_engine(state: State<'_, config::ConfigState>) -> String {
+    state.get().reading_engine
+}
+
+#[tauri::command]
 fn save_config(config: AppConfig, state: State<'_, config::ConfigState>) -> Result<(), String> {
     state.save(config).map_err(|error| error.to_string())
 }
@@ -243,15 +290,165 @@ fn dictionary_explanation_prompt(mode: &str) -> String {
     )
 }
 
+fn dictionary_chinese_term_lookup_prompt(mode: &str) -> String {
+    format!(
+        "你是中译英词典。当前学习档位：{}。用户会输入一个中文单词或短语。请只输出合法 JSON，不要 Markdown 围栏或额外文字，结构如下：\n{{\n  \"word\": \"最核心、最常用的英文对应词或短语\",\n  \"shortDef\": \"简短中文核心义项\",\n  \"uk_phonetic\": \"单个英文词的英式音标；短语留空\",\n  \"us_phonetic\": \"单个英文词的美式音标；短语留空\",\n  \"definitions\": [{{\"pos\": \"n.\", \"meaning\": \"rice; cooked rice（煮熟的米饭）\"}}],\n  \"word_forms\": \"严格默认留空；不可数名词、短语和不常见变形必须留空\"\n}}\nword 必须是英文译文，不能填回中文释义。优先给出一个准确英文对应词或短语。definitions 用中文词性说明该中文词最自然的英文对应及必要的简短语义区别。只有常见、规则且确实适用于当前意义的可数名词或动词形式才可填词形，其他情况留空。短语的两个音标字段和词形字段都留空。不要编造多个词义或冷门变形。",
+        dictionary_difficulty_guidance(mode)
+    )
+}
+
+fn dictionary_chinese_term_explanation_prompt(mode: &str) -> String {
+    let depth = match mode {
+        "elementary" | "primary" => "小学模式。用简单词语和生活场景解释，避免语法术语。",
+        "middle" => "初中模式。说明常用语境、基础搭配和容易混淆的表达。",
+        "high" => "高中模式。突出高考常见考点、语境辨析和易错点。",
+        "university" => "大学模式。说明语义差别、正式程度及学术或书面语境。",
+        _ => "普通模式。简洁说明日常译法、语气和常用表达。",
+    };
+    format!(
+        "你是中译英词汇老师。用户输入是中文单词或短语，请围绕其最准确的核心英文对应词讲解。{}必须使用以下三段，不得只返回单个英文词或一句译文。第一段为总览，用 2 至 3 句说明核心译法，并比较口语/书面、英美或正式程度差异，只在真实存在差异时说明。第二段用三级标题 `### 核心用法与语境辨析`，用 2 至 4 条列表说明当前难度适合的用法；高中档突出高考考点和易错点。第三段用三级标题 `### 常见搭配和使用场合`，列出 3 至 5 个高频搭配，每项严格采用 `英文短语：中文释义` 格式。英文必须自然且与该中文含义匹配，不要重复词典式释义，不要加入无关词形变化。",
+        depth
+    )
+}
+
+fn contains_chinese(text: &str) -> bool {
+    text.chars().any(|character| {
+        matches!(character as u32, 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF)
+    })
+}
+
+fn english_expression_correction_prompt(mode: &str) -> String {
+    let learning_note = match mode {
+        "high" => "说明时可简短点明相关基础语法考点。",
+        "university" => "说明正式程度或英语用法差异时保持简短。",
+        "elementary" | "primary" => "说明使用简单中文，不使用复杂语法术语。",
+        "middle" => "说明时点明一项基础语法或常见用法即可。",
+        _ => "说明保持日常、简洁。",
+    };
+    format!(
+        "你是英文表达校对助手。判断用户给出的英文句子或短语是否有明显语法、拼写、单复数、冠词或不自然的中式表达错误。若输入不是英文，或只是单个英文单词，返回 `{{\"has_error\":false}}`。只纠正明确错误，不要把正确、自然的表达改写成另一种风格。特别注意泛指可数名词的单复数，例如 `I like cat` 应改为 `I like cats.`。正确时只返回 JSON `{{\"has_error\":false}}`。有明显错误时只返回 JSON，格式为 `{{\"has_error\":true,\"problematic_text\":\"原句中出错的最短连续片段\",\"corrected\":\"完整且自然的正确英文句子\",\"reason\":\"用中文说明原因，1 至 2 句\"}}`。problematic_text 必须是用户原句中逐字出现的连续片段。不要翻译，不要 Markdown，不要添加 JSON 以外的内容。{}",
+        learning_note
+    )
+}
+
+fn is_english_expression_candidate(text: &str) -> bool {
+    !contains_chinese(text)
+        && text.split_whitespace().filter(|word| !word.is_empty()).count() >= 2
+        && text.chars().any(|character| character.is_ascii_alphabetic())
+}
+
+fn parse_expression_correction(
+    original: &str,
+    response: &str,
+) -> Option<ExpressionCorrection> {
+    let start = response.find('{')?;
+    let end = response.rfind('}')?;
+    let parsed: ExpressionCorrectionModelResponse =
+        serde_json::from_str(&response[start..=end]).ok()?;
+    if !parsed.has_error {
+        return None;
+    }
+    let corrected = parsed.corrected?.trim().to_string();
+    let reason = parsed.reason?.trim().to_string();
+    if corrected.is_empty() || reason.is_empty() {
+        return None;
+    }
+    let problematic_text = parsed
+        .problematic_text
+        .map(|problem| problem.trim().to_string())
+        .filter(|problem| !problem.is_empty() && original.contains(problem));
+    Some(ExpressionCorrection {
+        has_error: true,
+        original: original.trim().to_string(),
+        problematic_text,
+        corrected,
+        reason,
+    })
+}
+
+fn sentence_tool_prompt(tool: &str, mode: &str) -> Result<String, String> {
+    let level = dictionary_difficulty_guidance(mode);
+    match tool {
+        "grammar" => Ok(format!(
+            "你是英语句法分析老师。{level}请分析用户给出的英文长句，只输出合法 JSON，禁止 Markdown 围栏。固定结构为 {{\"tool\":\"grammar\",\"markdown\":\"...\"}}。markdown 必须包含三个三级标题：`### 句子主干`、`### 修饰成分`、`### 直译与意译`。第一部分标出主语、谓语、宾语或表语并简译主干。第二部分用简洁列表说明从句、非谓语、插入语或同位语修饰谁、起什么作用。第三部分同时给出紧扣结构的直译与自然意译。高中档重点指出高考阅读常见句型、倒装、省略或非谓语考点。只分析句法，不重新翻译或改写整段。"
+        )),
+        "upgrade" => Ok(format!(
+            "你是中英文写作老师。{level}保留原句核心意思，不添加无关信息。只输出合法 JSON，禁止 Markdown 围栏，结构为 {{\"tool\":\"upgrade\",\"versions\":[{{\"label\":\"版本 A\",\"text\":\"...\",\"explanation\":\"...\"}},{{\"label\":\"版本 B\",\"text\":\"...\",\"explanation\":\"...\"}}]}}。必须且只能给两个升级版本。版本 A 是自然地道的进阶表达，适合高质量日常书面语或高考应用文。版本 B 稍显正式、凝练，适当使用准确的词汇替换或句式。每个 explanation 用一至两句中文点出改进之处。若输入为中文，两版 text 必须是英文；若输入为英文，两版 text 仍为英文。严禁只返回原句或单词。"
+        )),
+        _ => Err("未知的句子工具类型。".into()),
+    }
+}
+
+fn parse_sentence_tool_result(tool: &str, response: &str) -> Result<SentenceToolResult, String> {
+    let start = response
+        .find('{')
+        .ok_or_else(|| "工具响应缺少 JSON 对象。".to_string())?;
+    let end = response
+        .rfind('}')
+        .ok_or_else(|| "工具响应缺少 JSON 结束符。".to_string())?;
+    let mut result: SentenceToolResult = serde_json::from_str(&response[start..=end])
+        .map_err(|_| "工具响应格式不正确，请重试。".to_string())?;
+    if result.tool != tool {
+        return Err("工具响应类型不匹配，请重试。".into());
+    }
+    match tool {
+        "grammar" if result
+            .markdown
+            .as_ref()
+            .is_some_and(|markdown| !markdown.trim().is_empty()) => {}
+        "upgrade" if result.versions.len() == 2
+            && result.versions.iter().all(|version| {
+                !version.label.trim().is_empty()
+                    && !version.text.trim().is_empty()
+                    && !version.explanation.trim().is_empty()
+            }) => {}
+        "grammar" => return Err("语法拆解未返回有效内容，请重试。".into()),
+        "upgrade" => return Err("写作升级未返回两个完整版本，请重试。".into()),
+        _ => return Err("未知的句子工具类型。".into()),
+    }
+    result.tool = tool.to_string();
+    if let Some(markdown) = result.markdown.as_mut() {
+        *markdown = markdown.trim().to_string();
+    }
+    for version in &mut result.versions {
+        version.label = version.label.trim().to_string();
+        version.text = version.text.trim().to_string();
+        version.explanation = version.explanation.trim().to_string();
+    }
+    Ok(result)
+}
+
 fn dictionary_translation_target_language(direction: &str, source_text: &str) -> &'static str {
+    if source_text.chars().any(|character| {
+        matches!(character as u32, 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF)
+    }) {
+        // A Chinese character is an explicit source-language signal. Keep the
+        // route Chinese-to-English even if the visible selector is stale or set
+        // to the reverse direction.
+        return "英语";
+    }
     match direction {
         "汉译英" => "英语",
         "英译汉" => "中文（简体）",
-        _ if source_text.chars().any(|character| {
-            matches!(character as u32, 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF)
-        }) => "英语",
         _ => "中文（简体）",
     }
+}
+
+fn dictionary_chinese_translation_prompt(mode: &str, style: &str, user_prompt: &str) -> String {
+    let learning_note = match mode {
+        "elementary" | "primary" => "小学模式：译文后最多补充一句很简单的中文提示，帮助理解日常用法；",
+        "middle" => "初中模式：译文后最多补充一句中文提示，点出一个常见搭配或基础用法；",
+        "high" => "高中模式：译文后最多补充一句中文提示，必要时说明常见语境或易混表达；",
+        "university" => "大学模式：译文后最多补充一句中文提示，必要时说明语义细微差别或正式语体；",
+        _ => "普通模式：除非有助于消除歧义，否则不要追加说明；",
+    };
+    format!(
+        "{}\n{}\n\n你是中译英翻译助手。用户输入可能是中文单词、中文短语或中文句子，目标语言严格锁定为英语。第一行必须直接给出准确、自然、常用的英文译文，确保英文译文是结果主体。中文单词或短语优先给出最合适的英文表达，确有帮助时可在第二行给一个简短替代表达；中文句子完整保留原意和语气。{}可在译文后追加至多一句简洁中文学习提示，不要为了填充内容强行补充。严禁输出音标、词性、复数、三单、过去式、过去分词、词源、固定词典栏目或 JSON 字段。不要输出标题、Markdown 代码块或源文本复述。\n\n{}",
+        dictionary_difficulty_guidance(mode),
+        dictionary_translation_style_guidance(style),
+        learning_note,
+        user_prompt.trim(),
+    )
 }
 
 fn selection_sentence_prompt(target_language: &str) -> String {
@@ -272,8 +469,13 @@ fn dictionary_translation_style_guidance(style: &str) -> &'static str {
 #[cfg(test)]
 mod dictionary_explanation_tests {
     use super::{
-        dictionary_cache_key, dictionary_explanation_prompt, dictionary_translation_style_guidance,
-        dictionary_translation_target_language, selection_sentence_prompt,
+        dictionary_cache_key, dictionary_chinese_term_explanation_prompt,
+        dictionary_chinese_term_lookup_prompt, dictionary_chinese_translation_prompt,
+        dictionary_explanation_prompt, english_expression_correction_prompt,
+        is_english_expression_candidate, parse_expression_correction,
+        parse_sentence_tool_result, sentence_tool_prompt,
+        dictionary_translation_style_guidance, dictionary_translation_target_language,
+        selection_sentence_prompt,
     };
     use crate::config::AppConfig;
 
@@ -327,6 +529,82 @@ mod dictionary_explanation_tests {
             dictionary_translation_target_language("汉译英", "我喜欢猫。"),
             "英语"
         );
+        assert_eq!(
+            dictionary_translation_target_language("英译汉", "我的朋友"),
+            "英语"
+        );
+    }
+
+    #[test]
+    fn chinese_translation_prompt_forces_plain_english_output() {
+        let prompt = dictionary_chinese_translation_prompt("high", "generic", "旧的通用提示");
+        assert!(prompt.contains("中译英翻译助手"));
+        assert!(prompt.contains("第一行必须直接给出准确、自然、常用的英文译文"));
+        assert!(prompt.contains("高中模式：译文后最多补充一句中文提示"));
+        assert!(prompt.contains("严禁输出音标、词性"));
+    }
+
+    #[test]
+    fn chinese_term_prompts_preserve_english_headword_and_three_part_explanation() {
+        let lookup = dictionary_chinese_term_lookup_prompt("high");
+        assert!(lookup.contains("最核心、最常用的英文对应词或短语"));
+        assert!(lookup.contains("不可数名词、短语和不常见变形必须留空"));
+        let explanation = dictionary_chinese_term_explanation_prompt("high");
+        assert!(explanation.contains("高中模式。突出高考常见考点、语境辨析和易错点。"));
+        assert!(explanation.contains("第一段为总览，用 2 至 3 句"));
+        assert!(explanation.contains("列出 3 至 5 个高频搭配"));
+    }
+
+    #[test]
+    fn english_expression_correction_prompt_and_visibility_cases() {
+        let prompt = english_expression_correction_prompt("high");
+        assert!(prompt.contains("I like cat` 应改为 `I like cats."));
+        assert!(prompt.contains("1 至 2 句"));
+        assert!(is_english_expression_candidate("I like cat"));
+        assert!(is_english_expression_candidate("He go to school yesterday."));
+        assert!(!is_english_expression_candidate("我喜欢猫。"));
+        assert!(!is_english_expression_candidate("run"));
+
+        let cat = parse_expression_correction(
+            "I like cat",
+            r#"{"has_error":true,"problematic_text":"cat","corrected":"I like cats.","reason":"cat 是可数名词，泛指一类事物时通常用复数 cats。"}"#,
+        );
+        assert!(cat.is_some_and(|correction| correction.has_error));
+
+        let tense = parse_expression_correction(
+            "He go to school yesterday.",
+            r#"{"has_error":true,"problematic_text":"go","corrected":"He went to school yesterday.","reason":"yesterday 表示过去时间，谓语动词应使用过去式 went。"}"#,
+        );
+        assert!(tense.is_some_and(|correction| correction.has_error));
+
+        let natural = parse_expression_correction(
+            "I like cats.",
+            r#"{"has_error":false}"#,
+        );
+        assert!(natural.is_none());
+    }
+
+    #[test]
+    fn sentence_tool_prompts_and_results_are_type_specific() {
+        let grammar_prompt = sentence_tool_prompt("grammar", "high").unwrap();
+        assert!(grammar_prompt.contains("### 句子主干"));
+        assert!(grammar_prompt.contains("非谓语考点"));
+        let upgrade_prompt = sentence_tool_prompt("upgrade", "normal").unwrap();
+        assert!(upgrade_prompt.contains("必须且只能给两个升级版本"));
+
+        let grammar = parse_sentence_tool_result(
+            "grammar",
+            r####"{"tool":"grammar","markdown":"### 句子主干\n主语为 The book，谓语为 explains。\n### 修饰成分\n- written by the author 修饰 book。\n### 直译与意译\n直译：作者写的书解释了这个问题。\n意译：这本书把问题讲清楚了。"}"####,
+        )
+        .unwrap();
+        assert_eq!(grammar.tool, "grammar");
+
+        let upgrade = parse_sentence_tool_result(
+            "upgrade",
+            r#"{"tool":"upgrade","versions":[{"label":"版本 A","text":"I enjoy reading every day.","explanation":"用 enjoy reading 替换 like read，使表达更自然。"},{"label":"版本 B","text":"Reading each day broadens my perspective.","explanation":"使用动名词作主语并替换为更凝练的动词。"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(upgrade.versions.len(), 2);
     }
 
     #[test]
@@ -725,7 +1003,11 @@ async fn dictionary_explain_inner(
 
     let cancelled = translation.0.begin(request_id);
     let mut explain_config = config.clone();
-    explain_config.system_prompt = dictionary_explanation_prompt(mode);
+    explain_config.system_prompt = if contains_chinese(&query) {
+        dictionary_chinese_term_explanation_prompt(mode)
+    } else {
+        dictionary_explanation_prompt(mode)
+    };
     let result = request_dictionary_explanation(
         &app,
         &explain_config,
@@ -770,11 +1052,19 @@ async fn dictionary_lookup(
         translation.finish(request_id);
         return Err("词典查询需要支持大模型的 API 配置，请在“翻译服务”中选择 OpenAI 兼容、Claude 或 Gemini 服务。".into());
     }
-    config.system_prompt = format!(
-        "{}\n\n{}",
-        dictionary_lookup_mode_guidance(&config.dictionary_difficulty),
-        DICTIONARY_LOOKUP_SCHEMA
-    );
+    let source_text = query
+        .rsplit_once('：')
+        .map(|(_, source)| source)
+        .unwrap_or(query.as_str());
+    config.system_prompt = if contains_chinese(source_text) {
+        dictionary_chinese_term_lookup_prompt(&config.dictionary_difficulty)
+    } else {
+        format!(
+            "{}\n\n{}",
+            dictionary_lookup_mode_guidance(&config.dictionary_difficulty),
+            DICTIONARY_LOOKUP_SCHEMA
+        )
+    };
     let lookup_future = translator::translate(&app, &config, query, request_id);
     let cancellation_future = wait_for_cancellation(cancelled);
     tokio::pin!(lookup_future);
@@ -800,13 +1090,24 @@ async fn translate_dictionary_text(
     let cancelled = translation.0.begin(request_id);
     let mut config = state.get();
     config.target_language = dictionary_translation_target_language(&direction, &text).into();
-    config.system_prompt = format!(
-        "{}\n{}\n目标语言严格锁定为：{}。请先完成准确翻译，并严格只输出目标语言译文；不要用源语言改写、润色或复述原文。只调整译文语气，不要改变目标语言。\n\n{}",
-        dictionary_difficulty_guidance(&config.dictionary_difficulty),
-        dictionary_translation_style_guidance(&style),
-        config.target_language,
-        config.system_prompt,
-    );
+    let source_has_chinese = text.chars().any(|character| {
+        matches!(character as u32, 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF)
+    });
+    config.system_prompt = if source_has_chinese {
+        dictionary_chinese_translation_prompt(
+            &config.dictionary_difficulty,
+            &style,
+            &config.system_prompt,
+        )
+    } else {
+        format!(
+            "{}\n{}\n目标语言严格锁定为：{}。请先完成准确翻译，并严格只输出目标语言译文；不要用源语言改写、润色或复述原文。只调整译文语气，不要改变目标语言。\n\n{}",
+            dictionary_difficulty_guidance(&config.dictionary_difficulty),
+            dictionary_translation_style_guidance(&style),
+            config.target_language,
+            config.system_prompt,
+        )
+    };
     let translate_future = translator::translate_to(
         &app,
         &config,
@@ -832,6 +1133,216 @@ fn cancel_dictionary_text_translation(
     translation: State<'_, DictionaryTextTranslationState>,
 ) {
     translation.0.cancel(request_id);
+}
+
+#[tauri::command]
+async fn check_english_expression(
+    app: tauri::AppHandle,
+    state: State<'_, config::ConfigState>,
+    correction_state: State<'_, ExpressionCorrectionState>,
+    text: String,
+    request_id: u32,
+) -> Result<Option<ExpressionCorrection>, String> {
+    if !is_english_expression_candidate(&text) {
+        return Ok(None);
+    }
+    let cancelled = correction_state.0.begin(request_id);
+    let mut config = state.get();
+    config.target_language = "中文（简体）".into();
+    config.system_prompt = english_expression_correction_prompt(&config.dictionary_difficulty);
+    let correction = translator::translate_to(
+        &app,
+        &config,
+        text.clone(),
+        request_id,
+        "settings",
+        "dictionary-expression-correction://result",
+    );
+    let cancellation = wait_for_cancellation(cancelled);
+    tokio::pin!(correction);
+    tokio::pin!(cancellation);
+    let translated = match futures_util::future::select(correction, cancellation).await {
+        futures_util::future::Either::Left((result, _)) => result,
+        futures_util::future::Either::Right(((), _)) => {
+            correction_state.0.finish(request_id);
+            return Ok(None);
+        }
+    };
+    correction_state.0.finish(request_id);
+    let result = translated?;
+    Ok(parse_expression_correction(&text, &result))
+}
+
+#[tauri::command]
+fn cancel_english_expression_check(
+    request_id: u32,
+    correction_state: State<'_, ExpressionCorrectionState>,
+) {
+    correction_state.0.cancel(request_id);
+}
+
+#[tauri::command]
+async fn run_sentence_tool(
+    app: tauri::AppHandle,
+    config_state: State<'_, config::ConfigState>,
+    dictionary: State<'_, dictionary::DictionaryState>,
+    tool_state: State<'_, SentenceToolState>,
+    text: String,
+    tool: String,
+    request_id: u32,
+) -> Result<SentenceToolResult, String> {
+    let is_english = is_english_expression_candidate(&text);
+    let is_chinese = contains_chinese(&text);
+    if tool == "grammar" && (!is_english || is_chinese) {
+        return Err("语法拆解仅适用于英文句子。".into());
+    }
+    if tool == "upgrade" && !is_chinese && !is_english {
+        return Err("写作升级仅适用于中文或英文句子。".into());
+    }
+    let config = config_state.get();
+    if config.api_mode == config::ApiMode::Youdao {
+        return Err("句子快捷工具需要大模型 API，请切换到 OpenAI 兼容、Claude 或 Gemini 服务。".into());
+    }
+    let prompt = sentence_tool_prompt(&tool, &config.dictionary_difficulty)?;
+    let cache_query = format!("sentence-tool:{tool}:{}", text.trim());
+    let cache_mode = format!("{}:{tool}", config.dictionary_difficulty);
+    let cache_key = dictionary_cache_key(
+        &config,
+        &cache_query,
+        "句子快捷工具",
+        &cache_mode,
+    );
+    if let Some(cached) = dictionary.cached_explanation(&cache_key)? {
+        if let Ok(result) = parse_sentence_tool_result(&tool, &cached) {
+            return Ok(result);
+        }
+    }
+
+    let cancelled = tool_state.0.begin(request_id);
+    let mut tool_config = config.clone();
+    tool_config.target_language = "中文（简体）".into();
+    tool_config.system_prompt = prompt;
+    let response = translator::translate_to(
+        &app,
+        &tool_config,
+        text.trim().to_string(),
+        request_id,
+        "settings",
+        "dictionary-sentence-tool://chunk",
+    );
+    let cancellation = wait_for_cancellation(cancelled);
+    tokio::pin!(response);
+    tokio::pin!(cancellation);
+    let response = match futures_util::future::select(response, cancellation).await {
+        futures_util::future::Either::Left((result, _)) => result,
+        futures_util::future::Either::Right(((), _)) => {
+            tool_state.0.finish(request_id);
+            return Err("句子快捷工具已取消。".into());
+        }
+    };
+    tool_state.0.finish(request_id);
+    let result = parse_sentence_tool_result(&tool, &response?)?;
+    if let Ok(serialized) = serde_json::to_string(&result) {
+        let cache_query = format!("sentence-tool:{tool}:{}", text.trim());
+        let cache_key = dictionary_cache_key(
+            &config,
+            &cache_query,
+            "句子快捷工具",
+            &cache_mode,
+        );
+        if let Err(error) = dictionary.save_explanation(&cache_key, &cache_query, &serialized) {
+            startup_log(&format!("sentence_tool cache write failed: {error}"));
+        }
+    }
+    Ok(result)
+}
+
+#[tauri::command]
+fn cancel_sentence_tool(request_id: u32, tool_state: State<'_, SentenceToolState>) {
+    tool_state.0.cancel(request_id);
+}
+
+#[tauri::command]
+async fn synthesize_speech(
+    app: tauri::AppHandle,
+    config_state: State<'_, config::ConfigState>,
+    text: String,
+    base_url: Option<String>,
+    api_key: Option<String>,
+    model: Option<String>,
+    voice: Option<String>,
+) -> Result<String, String> {
+    let config = config_state.get();
+    let api_key = api_key.unwrap_or(config.tts_api_key);
+    let model = model.unwrap_or(config.tts_model);
+    let voice = voice.unwrap_or(config.tts_voice);
+    let endpoint = config::normalize_tts_base_url(
+        base_url.as_deref().unwrap_or(config.tts_base_url.as_str()),
+    )?;
+    if api_key.trim().is_empty() {
+        return Err("TTS API Key 未配置。".into());
+    }
+    if text.trim().is_empty() {
+        return Err("朗读文本为空。".into());
+    }
+    let mut digest = Sha256::new();
+    digest.update(text.trim().as_bytes());
+    digest.update(b"\0");
+    digest.update(model.trim().as_bytes());
+    digest.update(b"\0");
+    digest.update(voice.trim().as_bytes());
+    digest.update(b"\0");
+    digest.update(endpoint.as_bytes());
+    let cache_name = format!("{:x}.mp3", digest.finalize());
+    let cache_dir = app
+        .path()
+        .app_cache_dir()
+        .map_err(|_| "无法访问本机 TTS 缓存目录。".to_string())?
+        .join("tts");
+    let cache_path = cache_dir.join(cache_name);
+    if let Ok(audio) = tokio::fs::read(&cache_path).await {
+        use base64::Engine;
+        return Ok(format!(
+            "data:audio/mpeg;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(audio)
+        ));
+    }
+    let response = reqwest::Client::builder()
+        .connect_timeout(std::time::Duration::from_secs(8))
+        .timeout(std::time::Duration::from_secs(30))
+        .build()
+        .map_err(|_| "无法初始化 TTS API 连接。".to_string())?
+        .post(endpoint)
+        .bearer_auth(api_key.trim())
+        .json(&serde_json::json!({
+            "model": model.trim(),
+            "voice": voice.trim(),
+            "input": text.trim(),
+            "response_format": "mp3"
+        }))
+        .send()
+        .await
+        .map_err(|_| "TTS API 连接失败。".to_string())?;
+    if !response.status().is_success() {
+        return Err(format!("TTS API 返回错误状态 {}。", response.status()));
+    }
+    let audio = response
+        .bytes()
+        .await
+        .map_err(|_| "TTS API 音频读取失败。".to_string())?;
+    if audio.is_empty() {
+        return Err("TTS API 未返回音频数据。".into());
+    }
+    let _ = tokio::fs::create_dir_all(&cache_dir).await;
+    let temporary_path = cache_path.with_extension("mp3.tmp");
+    if tokio::fs::write(&temporary_path, &audio).await.is_ok() {
+        let _ = tokio::fs::rename(&temporary_path, &cache_path).await;
+    }
+    use base64::Engine;
+    Ok(format!(
+        "data:audio/mpeg;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(audio)
+    ))
 }
 
 pub(crate) fn clamp_window_to_work_area(window: &tauri::WebviewWindow) -> Result<(), String> {
@@ -909,6 +1420,9 @@ fn show_translation_window(app: tauri::AppHandle) -> Result<(), String> {
         }
     }
     clamp_window_to_work_area(&window)?;
+    if window.is_minimized().unwrap_or(false) {
+        window.unminimize().map_err(|error| error.to_string())?;
+    }
     window.show().map_err(|error| error.to_string())?;
     let _ = window.set_focus();
     app.emit_to(
@@ -917,6 +1431,11 @@ fn show_translation_window(app: tauri::AppHandle) -> Result<(), String> {
         serde_json::json!({ "text": text, "new_session": new_session }),
     )
     .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn get_toolbar_selection() -> Result<Option<String>, String> {
+    selection::peek_selection()
 }
 
 #[tauri::command]
@@ -1304,9 +1823,12 @@ pub fn run() -> tauri::Result<()> {
         .manage(TranslationState::default())
         .manage(DictionaryAiState::default())
         .manage(DictionaryTextTranslationState::default())
+        .manage(ExpressionCorrectionState::default())
+        .manage(SentenceToolState::default())
         .manage(DictionaryDownloadState::default())
         .invoke_handler(tauri::generate_handler![
             get_config,
+            get_reading_engine,
             save_config,
             set_motion_level,
             set_loading_style,
@@ -1322,6 +1844,12 @@ pub fn run() -> tauri::Result<()> {
             cancel_dictionary_explanation,
             translate_dictionary_text,
             cancel_dictionary_text_translation,
+            check_english_expression,
+            cancel_english_expression_check,
+            run_sentence_tool,
+            cancel_sentence_tool,
+            synthesize_speech,
+            get_toolbar_selection,
             show_main_window,
             show_translation_window,
             hide_main_window,

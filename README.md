@@ -15,6 +15,24 @@ Windows 桌面端划词翻译与本地词典工具，基于 **Tauri v2 + Rust + 
 - **桌面端 / 后端**：Tauri v2、Rust、`rusqlite`、`zip`
 - **前端**：React、TypeScript、Vite、Tailwind CSS
 
+## 软件截图
+
+### 主界面
+
+![image-20261224125910315](D:\Typora\Profile\typora-user-images\image-20261224125910315.png)
+
+### 翻译服务
+
+![image-20261224125923282](D:\Typora\Profile\typora-user-images\image-20261224125923282.png)
+
+### 提示词
+
+![image-20261224130000930](D:\Typora\Profile\typora-user-images\image-20261224130000930.png)
+
+### 常规偏好
+
+
+
 ## 开发与构建
 
 ```bash

@@ -190,6 +190,12 @@
 - 移除侧栏导航滑动背景层，改为当前导航项自身显示底色，避免动画层残影；清理侧栏导航溢出区域。
 - TypeScript 检查、Vite production build 和 Windows Rust Release 构建通过；更新 `src-tauri/target/release/minitrans.exe`。
 
+### 设置窗口滚动与底栏布局
+- 为非词典设置页补齐受视口约束的 Flex 高度链，让右侧内容区独立纵向滚动并显示细滚动条。
+- 设置保存底栏保持正常流中的固定高度行，滚动内容底部增加留白，避免「本地词库 (ECDICT)」等卡片末尾被遮住。
+- 词典页原有空状态与结果区滚动规则保持不变。
+- TypeScript 检查与 Vite production build 通过；Windows Release exe 使用 C 盘 Cargo target 构建并部署到 `src-tauri/target/release/minitrans.exe`（2026-12-24 13:18）。
+
 ## 已知限制
 
 - Windows 全局划词仍依赖目标应用接受模拟 Ctrl+C；剪贴板恢复仅保留文本，不保留其他剪贴板格式。
@@ -198,3 +204,60 @@
 - 四类 API 适配通过本地解析/配置测试；尚未使用真实服务密钥逐一验证网络端到端响应。
 
 
+
+### 全局划词三级漏斗
+- 增加鼠标位移、客户区命中、I 型光标和注入事件过滤，降低 Windows Terminal 标题栏及截图框选误触发。
+- 增加 UI Automation 文本选择主通道，成功读取时不触碰剪贴板。
+- Ctrl+C 兜底改为序列号校验和 150ms 轮询，禁止预清空剪贴板，并阻止终端与截图工具进程兜底。
+- Windows Rust `cargo check --release --locked --offline --target x86_64-pc-windows-msvc` 和 Release 构建通过；exe 已部署到 `src-tauri/target/release/minitrans.exe`。
+
+### 中文输入全局中译英路由
+- 所有学习档位中，只要输入含中文字符，即统一绕过 ECDICT 与英文词典查询，进入中译英翻译卡片；中文短词、短语不再显示音标、词性或词形变化。
+- 中译英系统提示词优先保证第一行是英文译文，并按难度控制是否追加至多一句中文学习提示；英文单词仍保留现有词典卡，英文句子沿用句子翻译路径。
+- TypeScript 检查与 Vite production build 通过；Windows Rust Release 测试（23 项）、`cargo check` 与 exe 构建均通过；新 exe 已部署到 `src-tauri/target/release/minitrans.exe`。
+
+### 中文短词与短语双卡片展示
+- 中文单词或短语（未被现有句子规则识别）改用英文核心词卡加 AI 深度讲解卡，核心卡按词条或短语区分音标和词形展示。
+- 为中文词条增加单独的核心译文 JSON 提示词和三段式讲解提示词，并按普通、小学、初中、高中、大学档位调整讲解深度。
+- 中文句子继续沿用原纯翻译卡片，英文查询继续使用原词典流程。
+- Vite production build、Rust Release `cargo check`、`cargo test`（24 项）与 `cargo build` 均通过；exe 已部署到 `src-tauri/target/release/minitrans.exe`。
+
+### 设置侧边栏默认收起
+- 侧边栏状态改用 `sidebarExpanded` 表示，首次打开默认 `false`，收起状态下现有展开按钮仍可打开导航。
+- 更新本地状态键版本，使已有展开记录不会覆盖新的默认收起状态；用户之后的切换仍会保存。
+- 收起样式继续将侧栏宽度设为 0，右侧工作区通过 Flex 填满窗口。
+- Vite TypeScript 检查与 production build 通过。
+
+### 默认收起侧边栏部署更新
+- 重新构建并部署 Windows Release exe，确保桌面程序包含设置页侧边栏默认收起逻辑。
+- `npm run build` 与 Windows Release `cargo build` 通过；构建与部署 exe 的 SHA-256 一致。
+
+### 最终布局与日志收尾检查
+- 中文词卡来源标签采用弹性占位并留出音标间距，长文本可换行；未改变英文词卡和句子卡排版。
+- 清理划词正常点击、UIA 成功和工具条显示路径的高频日志，保留启动、拦截与错误诊断信息。
+- 敏感信息扫描未发现疑似凭证；`git diff --check`、Vite production build、Windows Rust Release `cargo check` 和 `cargo build` 均通过。
+- Release exe 已部署，构建产物与部署文件 SHA-256 一致。
+
+### 英文句子按需表达纠错
+- 英文句子翻译请求并行发起独立纠错检测，中文输入和单词输入不会触发；原译文与风格标签页流程不变。
+- 仅在模型确认存在明显错误时显示纠错卡，包含原句问题片段、建议句复制按钮和简短中文说明；无错误或检测失败时不显示占位。
+- 增加可取消的纠错请求和 `I like cat`、`He go to school yesterday.`、`I like cats.` 的解析/显示条件用例测试。
+- Vite TypeScript 检查与 production build、Rust Release `cargo test`（25 项）、`cargo check` 和 `cargo build` 均通过；exe 已部署到 `src-tauri/target/release/minitrans.exe`。
+
+### 表达纠错卡片留白
+- 为英文翻译结果下方的「表达纠错」卡片增加 12px 顶部间距，与译文卡片拉开视觉距离。
+- `npm run build` 与 Windows Release 构建通过；新 exe 已部署到 `src-tauri/target/release/minitrans.exe`。
+
+### 句子阶段三快捷工具
+- 为句子翻译结果卡按需添加「语法拆解」与「写作升级」入口，默认翻译不请求这两项服务。
+- 后端新增 `run_sentence_tool` 与 `cancel_sentence_tool` 命令，按功能类型和难度档位使用本地 SQLite 讲解缓存。
+- 语法拆解返回句子主干、修饰成分及直译/意译，写作升级返回两个可复制版本和中文说明。
+- 输入变化、清空和重新查询会取消未完成请求并关闭旧面板。
+- Vite TypeScript 检查与 production build、Rust Release `cargo test`（26 项）、`cargo check` 和 `cargo build` 均通过；exe 已部署到 `src-tauri/target/release/minitrans.exe`。
+
+### 朗读引擎与划词工具条操作
+- 常规偏好新增系统离线语音（默认）和 OpenAI 兼容 TTS API 配置；TTS 密钥保存在本机配置，由 Rust 后端代理请求。
+- TTS 音频按文本、模型、音色和规范化接口地址计算 SHA-256 并缓存到应用缓存目录；API 缺失或失败时前端回退系统语音。
+- 统一朗读按钮用于主窗口译文、词典词头、句子译文、纠错建议和 TTS 试听，切换朗读时停止已有 API 音频与系统语音。
+- 划词悬浮窗增加复制当前选中文本及展开主窗口操作，展开继续调用现有主窗口翻译流程。
+- Vite TypeScript 检查与 production build、Rust Release `cargo test`（27 项）、`cargo check` 和 `cargo build` 均通过；exe 已部署至 `src-tauri/target/release/minitrans.exe`。

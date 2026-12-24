@@ -7,12 +7,13 @@ import SettingsView from './views/SettingsView';
 import ToolbarView from './views/ToolbarView';
 import TranslationLoading from './components/TranslationLoading';
 import AnimatedMarkdown from './components/AnimatedMarkdown';
+import ReadAloudButton from './components/ReadAloudButton';
 import { Button } from './components/ui/button';
 import { Card, CardContent, CardHeader } from './components/ui/card';
 import { Separator } from './components/ui/separator';
-import { DEFAULT_CONFIG, LANGUAGE_OPTIONS, splitLegacyEndpoint, WINDOW_LABELS, type ApiMode, type ApiProfile, type DictionaryAiMode, type DictionaryDifficulty, type LoadingStyle, type MotionLevel, type ReadingFontFamily, type TextRevealStyle, type ViewName } from './types';
+import { DEFAULT_CONFIG, LANGUAGE_OPTIONS, splitLegacyEndpoint, WINDOW_LABELS, type ApiMode, type ApiProfile, type DictionaryAiMode, type DictionaryDifficulty, type LoadingStyle, type MotionLevel, type ReadingEngine, type ReadingFontFamily, type TextRevealStyle, type ViewName } from './types';
 
-type NativeConfig = { apiUrl?: string; apiMode: ApiMode; apiHost: string; apiPath: string; apiKey: string; youdaoAppKey: string; youdaoSecret: string; model: string; targetLanguage: string; enabled: boolean; apiProfiles: Partial<Record<ApiMode, ApiProfile>>; systemPrompt?: string; motionLevel?: MotionLevel; loadingStyle?: LoadingStyle; textRevealStyle?: TextRevealStyle; fontFamily?: ReadingFontFamily; fontSize?: 14 | 15 | 16 | 18 | 20; dictionaryAiMode?: DictionaryAiMode; dictionaryDifficulty?: DictionaryDifficulty };
+type NativeConfig = { apiUrl?: string; apiMode: ApiMode; apiHost: string; apiPath: string; apiKey: string; youdaoAppKey: string; youdaoSecret: string; model: string; targetLanguage: string; enabled: boolean; apiProfiles: Partial<Record<ApiMode, ApiProfile>>; systemPrompt?: string; motionLevel?: MotionLevel; loadingStyle?: LoadingStyle; textRevealStyle?: TextRevealStyle; fontFamily?: ReadingFontFamily; fontSize?: 14 | 15 | 16 | 18 | 20; dictionaryAiMode?: DictionaryAiMode; dictionaryDifficulty?: DictionaryDifficulty; readingEngine?: ReadingEngine; ttsBaseUrl?: string; ttsApiKey?: string; ttsModel?: string; ttsVoice?: string };
 
 const READING_FONT_STACKS: Record<ReadingFontFamily, string> = {
   harmony: '"HarmonyOS Sans SC", "HarmonyOS Sans", "Microsoft YaHei UI", sans-serif',
@@ -178,7 +179,7 @@ function App() {
         if (disposed) return;
         const address = value.apiHost ? { apiHost: value.apiHost, apiPath: value.apiPath } : splitLegacyEndpoint(value.apiUrl ?? '');
         const savedDifficulty = value.dictionaryDifficulty ?? 'high';
-        const loadedConfig = { ...DEFAULT_CONFIG, ...address, apiMode: value.apiMode, apiKey: value.apiKey, youdaoAppKey: value.youdaoAppKey, youdaoSecret: value.youdaoSecret, model: value.model, targetLanguage: value.targetLanguage, showSelectionToolbar: value.enabled, apiProfiles: value.apiProfiles ?? {}, systemPrompt: value.systemPrompt || DEFAULT_CONFIG.systemPrompt, motionLevel: value.motionLevel ?? 'medium', loadingStyle: value.loadingStyle ?? 'decode', textRevealStyle: value.textRevealStyle ?? 'blur', fontFamily: value.fontFamily ?? 'harmony', fontSize: value.fontSize ?? 16, dictionaryAiMode: value.dictionaryAiMode ?? 'auto', dictionaryDifficulty: savedDifficulty };
+        const loadedConfig = { ...DEFAULT_CONFIG, ...address, apiMode: value.apiMode, apiKey: value.apiKey, youdaoAppKey: value.youdaoAppKey, youdaoSecret: value.youdaoSecret, model: value.model, targetLanguage: value.targetLanguage, showSelectionToolbar: value.enabled, apiProfiles: value.apiProfiles ?? {}, systemPrompt: value.systemPrompt || DEFAULT_CONFIG.systemPrompt, motionLevel: value.motionLevel ?? 'medium', loadingStyle: value.loadingStyle ?? 'decode', textRevealStyle: value.textRevealStyle ?? 'blur', fontFamily: value.fontFamily ?? 'harmony', fontSize: value.fontSize ?? 16, dictionaryAiMode: value.dictionaryAiMode ?? 'auto', dictionaryDifficulty: savedDifficulty, readingEngine: value.readingEngine ?? 'system', ttsBaseUrl: value.ttsBaseUrl ?? DEFAULT_CONFIG.ttsBaseUrl, ttsApiKey: value.ttsApiKey ?? '', ttsModel: value.ttsModel ?? 'tts-1', ttsVoice: value.ttsVoice ?? 'alloy' };
         setConfig(loadedConfig);
         setSavedConfig(loadedConfig);
         setActiveMotion(value.motionLevel ?? 'medium');
@@ -193,7 +194,7 @@ function App() {
         if (disposed || manualTargetLanguage.current) return;
         const targetLanguage = value.targetLanguage || DEFAULT_CONFIG.targetLanguage;
         selectedTargetLanguage.current = targetLanguage;
-        setConfig((current) => ({ ...current, targetLanguage, apiMode: value.apiMode, model: value.model }));
+        setConfig((current) => ({ ...current, targetLanguage, apiMode: value.apiMode, model: value.model, readingEngine: value.readingEngine ?? 'system', ttsBaseUrl: value.ttsBaseUrl ?? DEFAULT_CONFIG.ttsBaseUrl, ttsApiKey: value.ttsApiKey ?? '', ttsModel: value.ttsModel ?? 'tts-1', ttsVoice: value.ttsVoice ?? 'alloy' }));
       }).catch(() => {});
     }
     const unlistenSelection = listen<{ text: string; new_session?: boolean }>('minitrans://selection', ({ payload }) => {
@@ -268,7 +269,7 @@ function App() {
   async function saveConfig() {
     setNotice('');
     setSaved(false);
-    const nativeConfig: NativeConfig = { apiMode: config.apiMode, apiHost: config.apiHost.trim(), apiPath: config.apiPath.trim(), apiKey: config.apiKey.trim(), youdaoAppKey: config.youdaoAppKey.trim(), youdaoSecret: config.youdaoSecret.trim(), model: config.model.trim(), targetLanguage: config.targetLanguage, enabled: config.showSelectionToolbar, apiProfiles: config.apiProfiles, systemPrompt: config.systemPrompt, motionLevel: config.motionLevel, loadingStyle: config.loadingStyle, textRevealStyle: config.textRevealStyle, fontFamily: config.fontFamily, fontSize: config.fontSize, dictionaryAiMode: config.dictionaryAiMode, dictionaryDifficulty: config.dictionaryDifficulty };
+    const nativeConfig: NativeConfig = { apiMode: config.apiMode, apiHost: config.apiHost.trim(), apiPath: config.apiPath.trim(), apiKey: config.apiKey.trim(), youdaoAppKey: config.youdaoAppKey.trim(), youdaoSecret: config.youdaoSecret.trim(), model: config.model.trim(), targetLanguage: config.targetLanguage, enabled: config.showSelectionToolbar, apiProfiles: config.apiProfiles, systemPrompt: config.systemPrompt, motionLevel: config.motionLevel, loadingStyle: config.loadingStyle, textRevealStyle: config.textRevealStyle, fontFamily: config.fontFamily, fontSize: config.fontSize, dictionaryAiMode: config.dictionaryAiMode, dictionaryDifficulty: config.dictionaryDifficulty, readingEngine: config.readingEngine, ttsBaseUrl: config.ttsBaseUrl.trim(), ttsApiKey: config.ttsApiKey.trim(), ttsModel: config.ttsModel.trim(), ttsVoice: config.ttsVoice.trim() };
     try {
       await invoke('save_config', { config: nativeConfig });
        setSavedConfig(config);
@@ -345,7 +346,7 @@ function App() {
     <div className="lookup-language-bar"><span className="lookup-language-source">自动检测</span><span className="lookup-language-arrow">→</span><select aria-label="目标语言" value={config.targetLanguage} onChange={(event) => void changeTargetLanguage(event.target.value)}>{LANGUAGE_OPTIONS.filter((language) => language.value !== 'auto').map((language) => <option key={language.value} value={language.label}>{language.label}</option>)}</select></div>
     <CardContent className="lookup-content"><section ref={resultScrollRef} className="lookup-result-scroll" aria-label="译文" aria-busy={busy} data-waiting={busy && !translation ? 'true' : 'false'}><div ref={resultRef} className="lookup-result-content">{translation ? <div className="translation-output"><AnimatedMarkdown key={`${requestId.current}:${activeTextRevealStyle}`} text={translation} style={activeTextRevealStyle} motion={activeMotion} /></div> : (busy ? <TranslationLoading /> : notice ? '' : '选中文字后点击「翻译」')}{notice && <span role="status">{notice}</span>}</div></section></CardContent>
     <Separator />
-    <footer className="lookup-footer"><span>{busy ? <><LoaderCircle size={14} className="spin" /> 翻译中</> : ''}</span><div>
+    <footer className="lookup-footer"><span>{busy ? <><LoaderCircle size={14} className="spin" /> 翻译中</> : translation && <ReadAloudButton text={translation} settings={config} />}</span><div>
       <Button variant="ghost" size="icon" title="复制译文" aria-label="复制译文" disabled={!translation} onClick={async () => { try { await navigator.clipboard.writeText(translation); setCopied(true); window.setTimeout(() => setCopied(false), 1400); } catch { setNotice('复制失败，请手动选择译文'); } }}>{copied ? <Check size={16} /> : <Copy size={16} />}</Button>
       <Button variant="ghost" size="icon" title="重新翻译" aria-label="重新翻译" disabled={busy || !draft} onClick={() => void translate()}><RotateCw size={16} /></Button>
     </div></footer>

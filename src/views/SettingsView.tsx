@@ -11,6 +11,7 @@ import { Separator } from '@/components/ui/separator';
 import { Switch } from '@/components/ui/switch';
 import { ScrambledText } from '@/components/AnimatedMarkdown';
 import DictionaryTranslation from '@/components/DictionaryTranslation';
+import ReadAloudButton from '@/components/ReadAloudButton';
 
 interface SettingsViewProps {
   config: TranslationConfig;
@@ -31,10 +32,13 @@ type SettingsCategory = 'dictionary' | 'service' | 'prompt' | 'general' | 'appea
 type DictionaryStatus = { available: boolean; path: string; message: string; cacheAvailable: boolean };
 type DictionaryDownloadProgress = { requestId: number; stage: string; downloadedBytes: number; totalBytes?: number; percent: number; message: string };
 
-const SIDEBAR_STORAGE_KEY = 'minitrans-settings-sidebar-collapsed';
+const SIDEBAR_STORAGE_KEY = 'minitrans-settings-sidebar-collapsed-v2';
 
-function readSidebarCollapsed() {
-  try { return window.localStorage.getItem(SIDEBAR_STORAGE_KEY) === 'true'; }
+function readSidebarExpanded() {
+  try {
+    const storedCollapsed = window.localStorage.getItem(SIDEBAR_STORAGE_KEY);
+    return storedCollapsed === null ? false : storedCollapsed !== 'true';
+  }
   catch { return false; }
 }
 
@@ -53,9 +57,10 @@ const CATEGORIES = [
 
 export default function SettingsView({ config, savedDictionaryDifficulty, onResetDraft, onChange, onSave, saved, notice, ready, models, onModelsChange, fetchingModels, onFetchModels }: SettingsViewProps) {
   const [category, setCategory] = useState<SettingsCategory>('dictionary');
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(readSidebarCollapsed);
+  const [sidebarExpanded, setSidebarExpanded] = useState(readSidebarExpanded);
   const [apiKeyVisible, setApiKeyVisible] = useState(false);
   const [youdaoSecretVisible, setYoudaoSecretVisible] = useState(false);
+  const [ttsKeyVisible, setTtsKeyVisible] = useState(false);
   const [previewEpoch, setPreviewEpoch] = useState(0);
   const [dictionaryStatus, setDictionaryStatus] = useState<DictionaryStatus | null>(null);
   const [databasePath, setDatabasePath] = useState('');
@@ -70,9 +75,9 @@ export default function SettingsView({ config, savedDictionaryDifficulty, onRese
     return () => { void unlisten.then((off) => off()); };
   }, [category, onResetDraft]);
   useEffect(() => {
-    try { window.localStorage.setItem(SIDEBAR_STORAGE_KEY, String(sidebarCollapsed)); }
+    try { window.localStorage.setItem(SIDEBAR_STORAGE_KEY, String(!sidebarExpanded)); }
     catch { /* The layout remains usable when WebView storage is disabled. */ }
-  }, [sidebarCollapsed]);
+  }, [sidebarExpanded]);
   const handleCategoryChange = (nextCategory: SettingsCategory) => {
     if (nextCategory === category) return;
     onResetDraft();
@@ -128,9 +133,9 @@ export default function SettingsView({ config, savedDictionaryDifficulty, onRese
     } finally { setDictionaryBusy(false); }
   };
 
-  const toggleSidebar = () => setSidebarCollapsed((collapsed) => !collapsed);
+  const toggleSidebar = () => setSidebarExpanded((expanded) => !expanded);
 
-  return <main className={`settings-window mac-settings-window settings-layout ${sidebarCollapsed ? 'settings-sidebar-collapsed' : ''}`}>
+  return <main className={`settings-window mac-settings-window settings-layout ${sidebarExpanded ? '' : 'settings-sidebar-collapsed'}`}>
     <aside className="settings-sidebar" aria-label="设置分类">
       <div className="settings-sidebar-brand"><span><Settings2 size={20} /></span><strong>MiniTrans 设置</strong><button type="button" className="sidebar-toggle-button" aria-label="收起侧边栏" title="收起侧边栏" onClick={toggleSidebar}><PanelLeftClose size={18} /></button></div>
       <nav className="settings-nav" aria-label="设置页面">
@@ -140,10 +145,10 @@ export default function SettingsView({ config, savedDictionaryDifficulty, onRese
 
     <section className="settings-workspace">
       <div className="settings-body mac-settings-body settings-content-scroll">
-        <div className={`dictionary-panel ${category === 'dictionary' ? 'active' : 'inactive'}`} aria-hidden={category !== 'dictionary'}><DictionaryTranslation aiMode={config.dictionaryAiMode} difficulty={savedDictionaryDifficulty} motionLevel={config.motionLevel} loadingStyle={config.loadingStyle} textRevealStyle={config.textRevealStyle} model={config.model} onToggleSidebar={toggleSidebar} sidebarCollapsed={sidebarCollapsed} isActive={category === 'dictionary'} /></div>
+        <div className={`dictionary-panel ${category === 'dictionary' ? 'active' : 'inactive'}`} aria-hidden={category !== 'dictionary'}><DictionaryTranslation aiMode={config.dictionaryAiMode} difficulty={savedDictionaryDifficulty} motionLevel={config.motionLevel} loadingStyle={config.loadingStyle} textRevealStyle={config.textRevealStyle} model={config.model} readingSettings={config} onToggleSidebar={toggleSidebar} sidebarCollapsed={!sidebarExpanded} isActive={category === 'dictionary'} /></div>
 
         <div key={category} className={`settings-category-stage ${category === 'dictionary' ? 'settings-category-stage-hidden' : ''}`}>
-        {category !== 'dictionary' && <div className="settings-heading mac-settings-heading settings-category-heading">{sidebarCollapsed && <button type="button" className="sidebar-toggle-button sidebar-toggle-floating" aria-label="展开侧边栏" title="展开侧边栏" onClick={toggleSidebar}><PanelLeftOpen size={18} /></button>}<div className="settings-icon"><activeCategory.icon size={19} /></div><div><h1>{activeCategory.label}</h1><p>{category === 'service' ? '选择翻译接口并配置连接信息' : category === 'prompt' ? '自定义翻译与词典回复方式' : category === 'general' ? '调整划词翻译的常规行为' : '选择界面动效及译文出现方式'}</p></div></div>}
+        {category !== 'dictionary' && <div className="settings-heading mac-settings-heading settings-category-heading">{!sidebarExpanded && <button type="button" className="sidebar-toggle-button sidebar-toggle-floating" aria-label="展开侧边栏" title="展开侧边栏" onClick={toggleSidebar}><PanelLeftOpen size={18} /></button>}<div className="settings-icon"><activeCategory.icon size={19} /></div><div><h1>{activeCategory.label}</h1><p>{category === 'service' ? '选择翻译接口并配置连接信息' : category === 'prompt' ? '自定义翻译与词典回复方式' : category === 'general' ? '调整划词翻译的常规行为' : '选择界面动效及译文出现方式'}</p></div></div>}
 
         {category === 'service' && <Card className="settings-section mac-settings-card shadcn-settings-card settings-category-card" aria-label="翻译服务配置">
           <CardHeader>接口配置</CardHeader>
@@ -174,6 +179,16 @@ export default function SettingsView({ config, savedDictionaryDifficulty, onRese
         {category === 'general' && <>
           <Card className="settings-section mac-settings-card shadcn-settings-card settings-category-card" aria-label="常规偏好"><CardContent>
           <div className="preference-row mac-preference-row"><div><strong>显示划词工具条</strong><small>选择文本后显示快捷翻译按钮</small></div><Switch className="mac-switch" checked={config.showSelectionToolbar} onCheckedChange={(checked) => update('showSelectionToolbar', checked)} /></div>
+          <Separator className="mx-4 !w-[calc(100%-2rem)]" />
+          <div className="preference-row mac-preference-row"><label htmlFor="reading-engine">朗读引擎</label><Select id="reading-engine" containerClassName="settings-select-wrap dictionary-difficulty-select-wrap" value={config.readingEngine} onChange={(event) => update('readingEngine', event.target.value as TranslationConfig['readingEngine'])}><option value="system">系统离线语音（默认）</option><option value="tts-api">TTS API</option></Select></div>
+          {config.readingEngine === 'tts-api' && <div className="tts-settings-group">
+            <div className="mac-setting-row"><label htmlFor="tts-base-url">API Base URL</label><Input id="tts-base-url" spellCheck={false} value={config.ttsBaseUrl} onChange={(event) => update('ttsBaseUrl', event.target.value)} placeholder="https://api.openai.com/v1" /></div>
+            <div className="mac-setting-row"><label htmlFor="tts-api-key">API Key</label><div className="secret-input-wrap"><Input id="tts-api-key" className="secret-input" type={ttsKeyVisible ? 'text' : 'password'} autoComplete="new-password" value={config.ttsApiKey} onChange={(event) => update('ttsApiKey', event.target.value)} placeholder="留空时自动使用系统离线语音" /><button type="button" className="secret-toggle" aria-label={ttsKeyVisible ? '隐藏 TTS API Key' : '显示 TTS API Key'} title={ttsKeyVisible ? '隐藏密钥' : '显示密钥'} onClick={() => setTtsKeyVisible((visible) => !visible)}>{ttsKeyVisible ? <EyeOff size={16} /> : <Eye size={16} />}</button><button type="button" className="secret-toggle" aria-label="清空 TTS API Key" title="清空密钥" disabled={!config.ttsApiKey} onClick={() => update('ttsApiKey', '')}><X size={15} /></button></div></div>
+            <div className="mac-setting-row"><label htmlFor="tts-model">模型名</label><Input id="tts-model" value={config.ttsModel} onChange={(event) => update('ttsModel', event.target.value)} placeholder="tts-1" /></div>
+            <div className="mac-setting-row"><label htmlFor="tts-voice">音色</label><Input id="tts-voice" value={config.ttsVoice} onChange={(event) => update('ttsVoice', event.target.value)} placeholder="alloy" /></div>
+            <div className="tts-preview-row"><small>试听：Hello, nice to meet you.</small><ReadAloudButton text="Hello, nice to meet you." settings={config} useDraftConfig className="tts-preview-button" /></div>
+            <small className="mac-helper-text">密钥仅保存在本机配置中，由 Rust 后端访问 TTS 服务。</small>
+          </div>}
           <Separator className="mx-4 !w-[calc(100%-2rem)]" />
           <div className="preference-row mac-preference-row"><label htmlFor="target-language">默认目标语言</label><Select id="target-language" containerClassName="settings-select-wrap target-language-select-wrap" className="target-language-select" value={config.targetLanguage} onChange={(event) => update('targetLanguage', event.target.value)}>{LANGUAGE_OPTIONS.filter((item) => item.value !== 'auto').map((item) => <option key={item.value} value={item.label}>{item.label}</option>)}</Select></div>
           <div className="preference-row mac-preference-row dictionary-ai-mode-row"><div><strong>AI 词典讲解</strong><small>本地词条命中后的讲解方式</small></div><div className="motion-segmented" role="group" aria-label="AI 词典讲解方式">{([{ value: 'auto', label: '自动讲解' }, { value: 'manual', label: '手动触发' }] as const).map((option) => <button key={option.value} type="button" aria-pressed={config.dictionaryAiMode === option.value} className={config.dictionaryAiMode === option.value ? 'selected' : ''} onClick={() => update('dictionaryAiMode', option.value as DictionaryAiMode)}>{option.label}</button>)}</div></div>
