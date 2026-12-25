@@ -959,6 +959,7 @@ html[data-view="translator"] .lookup-result-content { font-size: var(--dict-font
 @media (prefers-reduced-motion: reduce) {
   html[data-view] *, html[data-view] *::before, html[data-view] *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
 }
+html[data-window-hidden="true"] *, html[data-window-hidden="true"] *::before, html[data-window-hidden="true"] *::after { animation-play-state: paused !important; }
 
 /* Keep long sentence queries inside the dictionary result viewport. */
 html[data-view="settings"] .dictionary-page {
@@ -2539,6 +2540,16 @@ html[data-view="settings"] .cache-generation-track { height: 7px; overflow: hidd
 html[data-view="settings"] .cache-generation-track > span { display: block; height: 100%; border-radius: inherit; background: #2780e3; transition: width 180ms ease; }
 html[data-view="settings"] .cache-generation-failures { color: #ad4a43 !important; }
 html[data-view="settings"] .cache-management-notice { max-width: 760px; margin: 0 auto 12px; color: #596575; font-size: 12px; line-height: 1.5; }
+html[data-view="settings"] .cache-clear-dialog-overlay { position: fixed; z-index: 1000; inset: 0; display: grid; place-items: center; padding: 20px; background: rgba(15,23,42,.36); backdrop-filter: blur(3px); -webkit-backdrop-filter: blur(3px); }
+html[data-view="settings"] .cache-clear-dialog { width: min(100%, 420px); box-sizing: border-box; border: 1px solid rgba(148,163,184,.28); border-radius: 14px; background: #fff; padding: 22px; box-shadow: 0 20px 60px rgba(15,23,42,.2), 0 4px 12px rgba(15,23,42,.08); }
+html[data-view="settings"] .cache-clear-dialog h2 { margin: 0; color: #1e293b; font-size: 17px; font-weight: 650; line-height: 1.4; }
+html[data-view="settings"] .cache-clear-dialog > p { margin: 12px 0 0; color: #596575; font-size: 13px; line-height: 1.7; }
+html[data-view="settings"] .cache-clear-dialog > .cache-clear-dialog-error { color: #b42318; }
+html[data-view="settings"] .cache-clear-dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 20px; }
+html[data-view="settings"] .cache-clear-dialog-actions > button { min-width: 82px; height: 34px; min-height: 34px; border-radius: 8px; font-size: 12px; }
+html[data-view="settings"] .cache-clear-confirm-button { border: 1px solid #d92d20 !important; background: #d92d20 !important; color: #fff !important; }
+html[data-view="settings"] .cache-clear-confirm-button:hover:not(:disabled) { border-color: #b42318 !important; background: #b42318 !important; }
+html[data-view="settings"] .cache-clear-confirm-button:focus-visible, html[data-view="settings"] .cache-clear-dialog-actions > button:focus-visible { outline: 2px solid rgba(37,99,235,.45); outline-offset: 2px; }
 @media (max-width: 720px) {
   html[data-view="settings"] .cache-generation-summary { align-items: flex-start; flex-direction: column; }
   html[data-view="settings"] .cache-concurrency-label { margin-left: auto; }

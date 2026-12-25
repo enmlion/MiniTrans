@@ -10,6 +10,7 @@ static TRANSLATION_PINNED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 static SETTINGS_CENTERED_ONCE: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
+static SETTINGS_WINDOW_CREATE_LOCK: Mutex<()> = Mutex::new(());
 static TRANSLATOR_CENTERED_ONCE: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 static PENDING_DICTIONARY_SELECTION: Mutex<Option<String>> = Mutex::new(None);
@@ -159,7 +160,8 @@ struct CacheGenerationProgress {
 
 struct CacheGenerationTask {
     id: u32,
-    words: Vec<String>,
+    total: usize,
+    words: Mutex<Option<Vec<String>>>,
     next: std::sync::atomic::AtomicUsize,
     completed: std::sync::atomic::AtomicUsize,
     skipped_cached: std::sync::atomic::AtomicUsize,
@@ -183,7 +185,7 @@ impl CacheGenerationTask {
                 .lock()
                 .map(|value| value.clone())
                 .unwrap_or_else(|_| "error".into()),
-            total: self.words.len(),
+            total: self.total,
             completed: self.completed.load(Ordering::Acquire),
             skipped_cached: self.skipped_cached.load(Ordering::Acquire),
             failed_words: self
@@ -1163,10 +1165,12 @@ fn start_cache_generation(
     }
     config.reasoning_enabled = false;
     let id = CACHE_GENERATION_ID.fetch_add(1, Ordering::Relaxed).max(1);
-    let workers = usize::from(concurrency).min(words.len());
+    let total = words.len();
+    let workers = usize::from(concurrency).min(total);
     let task = Arc::new(CacheGenerationTask {
         id,
-        words,
+        total,
+        words: Mutex::new(Some(words)),
         next: std::sync::atomic::AtomicUsize::new(0),
         completed: std::sync::atomic::AtomicUsize::new(0),
         skipped_cached: std::sync::atomic::AtomicUsize::new(0),
@@ -1215,7 +1219,12 @@ async fn cache_generation_worker(
             break;
         }
         let index = task.next.fetch_add(1, Ordering::AcqRel);
-        let Some(word) = task.words.get(index).cloned() else {
+        let word = task
+            .words
+            .lock()
+            .ok()
+            .and_then(|words| words.as_ref().and_then(|words| words.get(index).cloned()));
+        let Some(word) = word else {
             break;
         };
         if let Ok(mut current) = task.current_words.lock() {
@@ -1261,6 +1270,9 @@ async fn cache_generation_worker(
         };
         if let Ok(mut state) = task.state.lock() {
             *state = next_state.into();
+        }
+        if let Ok(mut words) = task.words.lock() {
+            *words = None;
         }
         emit_cache_generation_progress(&app, &task);
     }
@@ -2661,21 +2673,15 @@ fn minimize_window(app: tauri::AppHandle, label: String) -> Result<(), String> {
 
 #[tauri::command]
 fn show_settings_window(app: tauri::AppHandle) -> Result<(), String> {
-    let window = app
-        .get_webview_window("settings")
-        .ok_or_else(|| "settings window is unavailable".to_string())?;
-    center_window_once(&window, &SETTINGS_CENTERED_ONCE, "settings")?;
-    window
-        .set_always_on_top(false)
-        .map_err(|error| error.to_string())?;
-    window
-        .set_skip_taskbar(false)
-        .map_err(|error| error.to_string())?;
-    window.show().map_err(|error| error.to_string())?;
-    window.set_focus().map_err(|error| error.to_string())
+    present_settings_window(&app)
 }
 
-pub fn present_settings(window: &tauri::WebviewWindow) -> Result<(), String> {
+pub(crate) fn present_settings_window(app: &tauri::AppHandle) -> Result<(), String> {
+    let window = get_or_create_settings_window(app)?;
+    present_settings(&window)
+}
+
+fn present_settings(window: &tauri::WebviewWindow) -> Result<(), String> {
     center_window_once(window, &SETTINGS_CENTERED_ONCE, "settings")?;
     window
         .set_always_on_top(false)
@@ -2683,8 +2689,45 @@ pub fn present_settings(window: &tauri::WebviewWindow) -> Result<(), String> {
     window
         .set_skip_taskbar(false)
         .map_err(|error| error.to_string())?;
+    window.unminimize().map_err(|error| error.to_string())?;
     window.show().map_err(|error| error.to_string())?;
     window.set_focus().map_err(|error| error.to_string())
+}
+
+fn get_or_create_settings_window(app: &tauri::AppHandle) -> Result<tauri::WebviewWindow, String> {
+    if let Some(window) = app.get_webview_window("settings") {
+        return Ok(window);
+    }
+    let _guard = SETTINGS_WINDOW_CREATE_LOCK
+        .lock()
+        .map_err(|_| "设置窗口创建状态不可用。".to_string())?;
+    if let Some(window) = app.get_webview_window("settings") {
+        return Ok(window);
+    }
+    let config = app
+        .config()
+        .app
+        .windows
+        .iter()
+        .find(|config| config.label == "settings")
+        .ok_or_else(|| "settings window configuration is unavailable".to_string())?;
+    let builder =
+        tauri::WebviewWindowBuilder::from_config(app, config).map_err(|error| error.to_string())?;
+    #[cfg(windows)]
+    let builder =
+        builder.data_directory(select_webview_data_dir(app).map_err(|error| error.to_string())?);
+    let window = builder
+        .icon(tray::app_icon().map_err(|error| error.to_string())?)
+        .map_err(|error| error.to_string())?
+        .build()
+        .map_err(|error| error.to_string())?;
+    if let Err(error) = window.set_zoom(1.0) {
+        startup_log(&format!("could not reset settings zoom: {error}"));
+    }
+    // Settings uses the native decorated frame from tauri.conf.json. Applying a
+    // custom window region here can make Windows recreate its non-client frame
+    // with the legacy caption/border after this on-demand window is rebuilt.
+    Ok(window)
 }
 
 fn center_window_once(
@@ -2711,33 +2754,7 @@ fn center_window_once(
 }
 
 pub(crate) fn present_dictionary_window(app: &tauri::AppHandle) -> Result<(), String> {
-    let window = if let Some(window) = app.get_webview_window("settings") {
-        window
-    } else {
-        let config = app
-            .config()
-            .app
-            .windows
-            .iter()
-            .find(|config| config.label == "settings")
-            .ok_or_else(|| "settings window configuration is unavailable".to_string())?;
-        let builder = tauri::WebviewWindowBuilder::from_config(app, config)
-            .map_err(|error| error.to_string())?;
-        #[cfg(windows)]
-        let builder = builder
-            .data_directory(select_webview_data_dir(app).map_err(|error| error.to_string())?);
-        let window = builder
-            .icon(tray::app_icon().map_err(|error| error.to_string())?)
-            .map_err(|error| error.to_string())?
-            .build()
-            .map_err(|error| error.to_string())?;
-        if let Err(error) = window.set_zoom(1.0) {
-            startup_log(&format!("could not reset settings zoom: {error}"));
-        }
-        #[cfg(windows)]
-        round_window(&window);
-        window
-    };
+    let window = get_or_create_settings_window(app)?;
     window.unminimize().map_err(|error| error.to_string())?;
     center_window_once(&window, &SETTINGS_CENTERED_ONCE, "settings")?;
     window.show().map_err(|error| error.to_string())?;
@@ -3172,6 +3189,10 @@ pub fn run() -> tauri::Result<()> {
                 selected
             };
             for config in app.config().app.windows.clone() {
+                if config.label == "settings" {
+                    startup_log("stage=window.create.skipped label=settings reason=on-demand");
+                    continue;
+                }
                 startup_log(&format!("stage=window.create.begin label={}", config.label));
                 let result = tauri::WebviewWindowBuilder::from_config(app.handle(), &config)
                     .and_then(|builder| {
@@ -3255,6 +3276,11 @@ pub fn run() -> tauri::Result<()> {
             Ok(())
         })
         .on_window_event(|window, event| {
+            if window.label() == "settings"
+                && matches!(event, tauri::WindowEvent::Destroyed)
+            {
+                SETTINGS_CENTERED_ONCE.store(false, Ordering::Release);
+            }
             #[cfg(windows)]
             if matches!(
                 event,
@@ -3267,18 +3293,27 @@ pub fn run() -> tauri::Result<()> {
                 }
             }
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                api.prevent_close();
-                if window.label() == "translator" {
-                    window
-                        .app_handle()
-                        .state::<TranslationState>()
-                        .cancel_active();
-                }
-                if tray::is_visible() {
-                    let _ = window.hide();
-                } else {
-                    let _ = window.set_skip_taskbar(false);
-                    let _ = window.show();
+                match window.label() {
+                    "settings" => {
+                        // Destroy settings on close. The Rust application state and background
+                        // cache task outlive this window and are restored when it is recreated.
+                    }
+                    "translator" | "toolbar" => {
+                        api.prevent_close();
+                        if window.label() == "translator" {
+                            window
+                                .app_handle()
+                                .state::<TranslationState>()
+                                .cancel_active();
+                        }
+                        if tray::is_visible() {
+                            let _ = window.hide();
+                        } else {
+                            let _ = window.set_skip_taskbar(false);
+                            let _ = window.show();
+                        }
+                    }
+                    _ => {}
                 }
             }
             if window.label() == "translator"

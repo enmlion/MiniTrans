@@ -1,6 +1,6 @@
 [package]
 name = "minitrans"
-version = "1.7.0"
+version = "1.8.0"
 description = "MiniTrans desktop translation backend"
 authors = ["MiniTrans"]
 edition = "2021"

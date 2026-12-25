@@ -84,11 +84,23 @@ export default function SettingsView({ config, onCacheDirectoryChanged, onResetD
   const [cacheStorage, setCacheStorage] = useState<CacheStorageInfo | null>(null);
   const [cacheBusy, setCacheBusy] = useState(false);
   const [cacheNotice, setCacheNotice] = useState('');
+  const [clearCacheDialogOpen, setClearCacheDialogOpen] = useState(false);
+  const [clearCacheBusy, setClearCacheBusy] = useState(false);
+  const [clearCacheError, setClearCacheError] = useState('');
   const [wordPreview, setWordPreview] = useState<WordPreview | null>(null);
   const [wordConcurrency, setWordConcurrency] = useState(3);
   const [ecdictPreset, setEcdictPreset] = useState<'common' | 'gk' | 'cet4' | 'cet6'>('gk');
   const [cacheGeneration, setCacheGeneration] = useState<CacheGenerationProgress | null>(null);
   const downloadRequestId = useRef(0);
+  const clearCacheButtonRef = useRef<HTMLButtonElement>(null);
+  const cancelClearCacheButtonRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    let disposed = false;
+    void invoke<CacheGenerationProgress | null>('cache_generation_status')
+      .then((progress) => { if (!disposed && progress) setCacheGeneration(progress); })
+      .catch(() => {});
+    return () => { disposed = true; };
+  }, []);
   useEffect(() => {
     const unlisten = listen<string>('minitrans://navigate-to', ({ payload }) => {
       if (payload === 'dictionary') handleCategoryChange('dictionary');
@@ -127,9 +139,9 @@ export default function SettingsView({ config, onCacheDirectoryChanged, onResetD
     if (category !== 'cache') return;
     void refreshCacheStats();
     void refreshCacheStorage();
-    void invoke<CacheGenerationProgress | null>('cache_generation_status').then((progress) => { if (progress) setCacheGeneration(progress); }).catch(() => {});
-    const timer = window.setInterval(() => void refreshCacheStats(), 3000);
-    return () => window.clearInterval(timer);
+    void invoke<CacheGenerationProgress | null>('cache_generation_status')
+      .then((progress) => { if (progress) setCacheGeneration(progress); })
+      .catch(() => {});
   }, [category]);
   useEffect(() => {
     const unlisten = listen<CacheGenerationProgress>('cache-management://generation-progress', ({ payload }) => {
@@ -141,6 +153,23 @@ export default function SettingsView({ config, onCacheDirectoryChanged, onResetD
     });
     return () => { void unlisten.then((off) => off()); };
   }, []);
+  useEffect(() => {
+    if (!clearCacheDialogOpen) return;
+    cancelClearCacheButtonRef.current?.focus();
+  }, [clearCacheDialogOpen]);
+  useEffect(() => {
+    if (!clearCacheDialogOpen) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !clearCacheBusy) {
+        event.preventDefault();
+        setClearCacheDialogOpen(false);
+        setClearCacheError('');
+        clearCacheButtonRef.current?.focus();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [clearCacheDialogOpen, clearCacheBusy]);
   const update = <K extends keyof TranslationConfig>(key: K, value: TranslationConfig[K]) => onChange({ ...config, [key]: value });
   const updateApiKey = (value: string) => onChange({
     ...config,
@@ -215,15 +244,24 @@ export default function SettingsView({ config, onCacheDirectoryChanged, onResetD
       await refreshCacheStats();
     } catch (reason) { setCacheNotice(`导入失败：${String(reason)}`); }
   };
+  const closeClearCacheDialog = () => {
+    if (clearCacheBusy) return;
+    setClearCacheDialogOpen(false);
+    setClearCacheError('');
+    clearCacheButtonRef.current?.focus();
+  };
   const clearWordCache = async () => {
-    if (!window.confirm('确定清空全部 AI 缓存吗？此操作不会删除 ECDICT 词库或 TTS 音频。')) return;
-    setCacheBusy(true);
+    if (clearCacheBusy || !cacheStats?.entries) return;
+    setClearCacheBusy(true);
+    setClearCacheError('');
     try {
       await invoke('clear_word_cache');
+      setClearCacheDialogOpen(false);
       setCacheNotice('AI 缓存已清空。');
       await refreshCacheStats();
-    } catch (reason) { setCacheNotice(`清空失败：${String(reason)}`); }
-    finally { setCacheBusy(false); }
+      clearCacheButtonRef.current?.focus();
+    } catch (reason) { setClearCacheError(`清空失败：${String(reason)}`); }
+    finally { setClearCacheBusy(false); }
   };
   const chooseWordList = async () => {
     setCacheNotice('');
@@ -383,7 +421,7 @@ export default function SettingsView({ config, onCacheDirectoryChanged, onResetD
 
           <Card className="settings-section mac-settings-card shadcn-settings-card cache-management-card" aria-label="AI 缓存管理"><CardHeader><span>AI 缓存</span><span className="cache-management-count">{cacheStats ? `${cacheStats.entries} 条 / ${formatCacheBytes(cacheStats.estimatedBytes)}` : '统计读取中…'}</span></CardHeader><CardContent>
             <p className="cache-management-description">包含词典讲解、划词翻译与句子工具缓存。导出文件仅含缓存表记录，不包含 API Key、请求地址或本机设置。</p>
-            <div className="cache-management-actions cache-primary-actions"><div className="cache-primary-actions-left"><Button type="button" variant="secondary" disabled={cacheBusy} onClick={() => void exportWordCache()}><Download size={15} />导出 JSON</Button><Button type="button" variant="secondary" disabled={cacheBusy} onClick={() => void importWordCache()}>导入并合并</Button><Button type="button" variant="secondary" className="cache-refresh-button" disabled={cacheBusy} onClick={() => void refreshCacheStats()}>刷新统计</Button></div><Button type="button" variant="ghost" className="cache-clear-button" disabled={cacheBusy || !cacheStats?.entries} onClick={() => void clearWordCache()}>清空 AI 缓存</Button></div>
+            <div className="cache-management-actions cache-primary-actions"><div className="cache-primary-actions-left"><Button type="button" variant="secondary" disabled={cacheBusy} onClick={() => void exportWordCache()}><Download size={15} />导出 JSON</Button><Button type="button" variant="secondary" disabled={cacheBusy} onClick={() => void importWordCache()}>导入并合并</Button><Button type="button" variant="secondary" className="cache-refresh-button" disabled={cacheBusy} onClick={() => void refreshCacheStats()}>刷新统计</Button></div><Button ref={clearCacheButtonRef} type="button" variant="ghost" className="cache-clear-button" disabled={cacheBusy || clearCacheBusy || !cacheStats?.entries} onClick={() => { setClearCacheError(''); setClearCacheDialogOpen(true); }}>清空 AI 缓存</Button></div>
           </CardContent></Card>
 
           <Card className="settings-section mac-settings-card shadcn-settings-card cache-management-card" aria-label="批量预生成词典讲解"><CardHeader>批量预生成缓存</CardHeader><CardContent>
@@ -396,6 +434,18 @@ export default function SettingsView({ config, onCacheDirectoryChanged, onResetD
         </div>}
         </div>
       </div>
+
+      {clearCacheDialogOpen && <div className="cache-clear-dialog-overlay" onMouseDown={(event) => { if (event.target === event.currentTarget) closeClearCacheDialog(); }}>
+        <section className="cache-clear-dialog" role="dialog" aria-modal="true" aria-labelledby="cache-clear-dialog-title" aria-describedby="cache-clear-dialog-description" onMouseDown={(event) => event.stopPropagation()}>
+          <h2 id="cache-clear-dialog-title">确认清空 AI 缓存？</h2>
+          <p id="cache-clear-dialog-description">将删除本机保存的 {cacheStats?.entries ?? 0} 条 AI 缓存（约 {formatCacheBytes(cacheStats?.estimatedBytes ?? 0)}），包含词典讲解、划词翻译与句子工具缓存。此操作无法撤销，建议先导出 JSON 备份。</p>
+          {clearCacheError && <p className="cache-clear-dialog-error" role="alert">{clearCacheError}</p>}
+          <div className="cache-clear-dialog-actions">
+            <Button ref={cancelClearCacheButtonRef} type="button" variant="secondary" disabled={clearCacheBusy} onClick={closeClearCacheDialog}>取消</Button>
+            <Button type="button" variant="ghost" className="cache-clear-confirm-button" disabled={clearCacheBusy} aria-busy={clearCacheBusy} onClick={() => void clearWordCache()}>{clearCacheBusy ? '正在清空…' : '确认清空'}</Button>
+          </div>
+        </section>
+      </div>}
 
       {category !== 'dictionary' && category !== 'cache' && <footer className="settings-footer mac-settings-footer settings-side-footer"><span key={`${notice}-${saved}-${ready}`} className="settings-status settings-feedback-enter" role="status">{notice || (ready ? '设置仅保存在本机' : '正在读取设置…')}</span><Button className="save-button mac-save-button" disabled={!ready} onClick={onSave}>{saved ? <><Check size={15} />已保存</> : '保存设置'}</Button></footer>}
     </section>

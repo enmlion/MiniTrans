@@ -2,7 +2,7 @@
 
 MiniTrans 是一款面向 Windows 的桌面词典与划词翻译工具。选中文本即可打开小窗查看译文，也可以在主界面查单词、阅读 AI 词条讲解、翻译句子和练习英文表达。
 
-本文对应 **MiniTrans 1.7.0**。更新记录见 [CHANGELOG.md](CHANGELOG.md)。
+本文对应 **MiniTrans 1.8.0**。更新记录见 [CHANGELOG.md](CHANGELOG.md)。
 
 - [安装与首次使用](#安装与首次使用)
 - [查词、翻译与划词](#查词翻译与划词)
@@ -86,6 +86,8 @@ MiniTrans 依赖 Microsoft Edge WebView2 Runtime。可先查看 [GitHub Releases
 | TTS API | 填写 API Base / Host、TTS API Key、模型名和音色 ID。支持 OpenAI 兼容的 `/v1/audio/speech` 和阿里云百炼 DashScope WebSocket |
 
 「常规偏好」还可以设置默认美音或英音，以及 `0.5x`、`1.0x`、`1.5x` 语速。TTS 英音 ID 留空时使用美音 ID。可分别开启「自动发音」和「鼠标悬停发音」。启用悬停发音后，指针停留在喇叭按钮约 200 ms 会触发一次朗读。
+
+划词工具条和翻译窗启动时预创建并隐藏常驻，以保持快速响应。主词典/设置窗口按需创建，关闭后销毁；批量缓存任务由 Rust 后端继续管理，重新打开设置可以恢复查看进度。
 
 ## 缓存与隐私
 

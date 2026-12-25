@@ -140,6 +140,18 @@ function App() {
   const resizeTimer = useRef<number | null>(null);
   const latestHeight = useRef(240);
 
+  useEffect(() => {
+    const syncWindowVisibility = () => {
+      document.documentElement.dataset.windowHidden = document.visibilityState === 'hidden' ? 'true' : 'false';
+    };
+    syncWindowVisibility();
+    document.addEventListener('visibilitychange', syncWindowVisibility);
+    return () => {
+      document.removeEventListener('visibilitychange', syncWindowVisibility);
+      delete document.documentElement.dataset.windowHidden;
+    };
+  }, []);
+
   useLayoutEffect(() => {
     if (view !== 'translator' || !resultRef.current) return;
     const element = resultRef.current;

@@ -2,7 +2,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::{
     menu::{Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    Manager,
 };
 
 static SELECTION_ENABLED: AtomicBool = AtomicBool::new(true);
@@ -51,10 +50,8 @@ pub fn install(app: &tauri::AppHandle) -> tauri::Result<()> {
                 );
             }
             "settings" => {
-                if let Some(window) = app.get_webview_window("settings") {
-                    if let Err(error) = crate::present_settings(&window) {
-                        crate::startup_log(&format!("could not present settings window: {error}"));
-                    }
+                if let Err(error) = crate::present_settings_window(app) {
+                    crate::startup_log(&format!("could not present settings window: {error}"));
                 }
             }
             "quit" => app.exit(0),

@@ -45,13 +45,17 @@ flowchart LR
 
 ### 窗口职责
 
-Tauri 配置中有三个窗口 label。窗口由 Rust 在启动阶段创建，随后按用户操作显示。
+Tauri 配置中有三个窗口 label。划词工具条和翻译窗在启动阶段创建，设置主窗口由 Rust 在首次需要时创建。
 
 | Label | 前端职责 | 行为 |
 | --- | --- | --- |
 | `settings` | 词典主界面和设置页 | 应用启动时显示。词典页和设置页共享此窗口，通过设置侧栏切换 |
 | `translator` | 划词翻译弹窗 | 默认隐藏，收到选区后显示译文并按结果高度调整窗口 |
 | `toolbar` | 划词操作工具条 | 默认隐藏、透明、置顶且不可抢焦点，贴近所选文本显示 |
+
+`translator` 和 `toolbar` 在应用启动时创建并隐藏常驻，保证划词操作不需要等待 WebView 启动。`settings` 不在启动阶段创建，首次从单实例回调、托盘或命令打开时由 `get_or_create_settings_window` 创建。设置窗正常关闭时销毁，`Destroyed` 事件重置首次居中状态，之后可重新创建。创建过程使用互斥锁并在锁内二次查询，避免托盘与单实例回调并发创建重复窗口。窗口销毁会卸载 React 树并清理其监听器。
+
+所有窗口隐藏时 CSS 动画通过 `visibilitychange` 暂停播放。后台缓存预生成任务由 Rust `CacheGenerationManager` 持有，不依赖设置窗或 React 组件存活。设置窗重新创建后查询任务状态并恢复进度展示。缓存页统计按进入页面和任务完成事件刷新，不使用持续轮询。
 
 `src/App.tsx` 通过 `getCurrentWindow().label` 解析当前视图。`settings` 是词典工作区和设置工作区所在窗口，`translator` 是轻量划词翻译卡片，`toolbar` 是按钮工具条。
 
@@ -176,6 +180,8 @@ TTS 音频缓存是独立的 MP3 文件，放在实际缓存位置的 `tts/`。�
 ### 缓存管理页
 
 设置侧栏的「缓存管理」页仅管理 `minitrans-cache.sqlite` 中的 `ai_explanations` 表。统计通过记录数和 key/query/response 的 UTF-8 字节长度估算，不代表 SQLite 页面或 WAL 文件的实际磁盘占用。清空操作只执行该表的 `DELETE`，不操作只读 ECDICT 文件，也不访问 TTS 文件目录。
+
+清空 AI 缓存前，前端在 `SettingsView.tsx` 显示应用内确认弹窗，列出当前条目数和估算大小，并说明涉及词典讲解、划词翻译与句子工具缓存。取消按钮默认获得焦点；Esc 或点击遮罩会取消确认。确认期间按钮禁用并显示处理中状态，避免重复调用。缓存计数为 0 或统计尚未就绪时，入口按钮禁用。清空成功后关闭弹窗并立即刷新统计，失败时在弹窗中显示错误。此交互复用既有 `clear_word_cache` command，没有改变后端删除范围或数据库逻辑。
 
 导出 JSON envelope 包含 `version`、`exported_at`、`type` 和 `items`。每个 item 只包含 `cache_key`、`query`、`response` 和 `created_at`。导入在 JSON 类型、版本、字段和尺寸校验后使用单一 SQLite 事务，以 `cache_key` 合并。内容一致的记录跳过，内容不同但导入时间较新的记录覆盖，其余记录跳过。导入文件不会应用到配置或 TTS 缓存。
 
