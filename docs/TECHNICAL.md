@@ -6,7 +6,7 @@
 
 MiniTrans 是 Windows 桌面词典与翻译程序。前端使用 React 和 TypeScript，构建工具为 Vite。桌面窗口、系统集成和网络请求由 Tauri v2 与 Rust 实现。前后端通过 Tauri command 和事件通信。
 
-当前版本为 `1.5.0`，版本号在根目录 `package.json`、`src-tauri/Cargo.toml` 和 `src-tauri/tauri.conf.json` 中保持一致。大版本由用户决定，新增功能递增第二位，修复和维护递增第三位。
+当前版本为 `1.5.1`，版本号在根目录 `package.json`、`src-tauri/Cargo.toml` 和 `src-tauri/tauri.conf.json` 中保持一致。大版本由用户决定，新增功能递增第二位，修复和维护递增第三位。
 
 ```mermaid
 flowchart LR
@@ -113,8 +113,8 @@ worker 先判断拖选位移是否达到 6px，或两次点击是否符合系统
 1. 后台线程初始化 COM 多线程单元和 UI Automation。
 2. 通过 focused element 的 `TextPattern.GetSelection()` 读取目标应用的选区。
 3. UI Automation 不支持或没有选区时，才尝试模拟 `Ctrl+C`。
-4. Ctrl+C 兜底先备份剪贴板格式和序列号。目标进程黑名单会跳过模拟键盘输入，覆盖 Windows Terminal、cmd、PowerShell 和系统截图工具。
-5. 仅检测到目标应用写入新剪贴板内容时才读取文本。退出路径中的 RAII guard 尝试恢复旧剪贴板内容，并避免覆盖之后由其他应用创建的新剪贴板内容。
+4. Ctrl+C 兜底先以短重试打开剪贴板，再枚举格式。图片格式优先只备份 PNG，其次 DIBV5、DIB、Bitmap，避免重复复制多个大型等价图像表示；单个全局内存格式最多复制 64 MiB，总量最多 256 MiB。不可读或超限格式会记诊断并继续抓词，备份不完整时跳过恢复，避免用不完整快照清空原有内容。目标进程黑名单会跳过模拟键盘输入，覆盖 Windows Terminal、cmd、PowerShell 和系统截图工具。
+5. 记录 Ctrl+C 前的剪贴板序列号，最多等待 250ms 轮询变化，再用 `CF_UNICODETEXT` 读取文本并核对序列号。抓词成功后，RAII guard 将剪贴板恢复交给后台线程重试，避免等待恢复期间拖慢工具条弹出；恢复前再次校验剪贴板序列号与所有者，避免覆盖用户后续复制操作。剪贴板读取失败、序列号未变和文本为空都会记入启动诊断日志。
 
 选中文本保存在 Rust pending selection 状态中。worker 通知 `toolbar` 窗口刷新并显示工具条。工具条的「翻译」调用 `show_translation_window`，Rust 隐藏工具条、显示翻译弹窗并发出 `minitrans://selection`。工具条的「展开」调用 `show_dictionary_with_selection`，Rust 将文本交给词典主窗口处理。
 
