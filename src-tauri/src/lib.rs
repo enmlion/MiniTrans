@@ -589,8 +589,7 @@ mod dictionary_explanation_tests {
                 "核心画面 / 一句话释义",
                 "考试解析",
                 "常见用法与搭配",
-                "高频搭配与避坑提示",
-                "词性变化、语域与近义词对比",
+                "近义词与词性辨析",
             ] {
                 assert!(prompt.contains(section));
             }
@@ -599,10 +598,11 @@ mod dictionary_explanation_tests {
             );
             assert!(prompt.find("考试解析").unwrap() < prompt.find("常见用法与搭配").unwrap());
             assert!(prompt.contains("熟词生义"));
-            assert!(prompt.contains("形近词、易混词"));
-            assert!(prompt.contains("不要为了凑齐角度硬写"));
-            assert!(prompt.contains("4 至 5 个贴近生活"));
-            assert!(prompt.contains("450 至 800 个中文字符"));
+            assert!(prompt.contains("形近易混词"));
+            assert!(prompt.contains("没有就跳过"));
+            assert!(prompt.contains("最多列 2～3 条"));
+            assert!(prompt.contains("只给 3 个最核心的搭配"));
+            assert!(prompt.contains("控制在 280～450 个汉字左右"));
             assert!(prompt.contains("==...=="));
         }
     }
