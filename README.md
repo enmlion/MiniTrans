@@ -2,7 +2,7 @@
 
 MiniTrans 是一款面向 Windows 的桌面词典与划词翻译工具。选中文本即可打开小窗查看译文，也可以在主界面查单词、阅读 AI 词条讲解、翻译句子和练习英文表达。
 
-本文对应 **MiniTrans 1.5.0**。更新记录见 [CHANGELOG.md](CHANGELOG.md)。
+本文对应 **MiniTrans 1.7.0**。更新记录见 [CHANGELOG.md](CHANGELOG.md)。
 
 - [安装与首次使用](#安装与首次使用)
 - [查词、翻译与划词](#查词翻译与划词)
@@ -62,6 +62,8 @@ MiniTrans 依赖 Microsoft Edge WebView2 Runtime。可先查看 [GitHub Releases
 
 通用词典讲解包含核心画面、考试解析与常见搭配，适合时会补充近义词与词性辨析。可在「常规偏好 → AI 词典讲解」选择自动讲解或手动触发。
 
+单个英文单词以简体中文为目标语言时，划词翻译会优先检查当前服务配置下的词典讲解缓存。命中后使用缓存讲解和本地 ECDICT 组装紧凑词卡，显示核心释义、词性、音标、常见搭配和例句，不会为此额外请求 AI。
+
 支持风格切换的句子结果可在「通用」「口语化」「专业的」「友好的」之间切换。表达纠错针对英文表达，未检测到明显错误时面板不显示。语法拆解适用于英文句子，写作升级支持中英文句子，均由用户点击触发。
 
 ### 在其他应用中划词
@@ -105,7 +107,7 @@ MiniTrans 优先使用自定义的可写目录，其次使用 `minitrans.exe` �
 
 - 「导出 JSON」备份持久 AI 缓存。「导入并合并」按缓存键去重，发生冲突时可用较新的记录更新。导出文件保留查询文本和模型响应，分享前请检查其中是否包含私人内容。
 - 「清空 AI 缓存」仅清理持久 AI 缓存表。它会保留 ECDICT 词库和 TTS 音频。
-- 「批量预生成缓存」接受 UTF-8 的 `.txt` 英文词表，可用换行、英文逗号或中文逗号分隔。已导入 ECDICT 时，也可点击「从 ECDICT 载入高考词」。
+- 「批量预生成缓存」接受 UTF-8 的 `.txt` 英文词表，可用换行、英文逗号或中文逗号分隔。已导入 ECDICT 时，可在内置词表下拉框中选择日常常用单词、高考单词、四级或六级，再点击「载入词表」。日常常用词优先按 ECDICT 词频筛选。
 - 预览词条与命中数后再开始。默认并发为 3，可在 1～5 之间调整。支持暂停、继续、停止与重试失败项。重新载入相同词表时会跳过当前配置下已命中的词条。批量请求会消耗所选 AI 服务的额度，建议先从小词表开始。
 
 ### 密钥与联网边界
@@ -146,8 +148,9 @@ cargo build --release --locked
 
 - `npm run build` 执行 TypeScript 检查并输出 `dist/`。先完成这一步，Tauri 才能嵌入前端资源。
 - 默认 Release 产物为 `src-tauri\target\release\minitrans.exe`。若设置了 `CARGO_TARGET_DIR`，产物生成在该目录的 `release\` 下。
+- 仅构建 Windows NSIS 安装包可运行 `npm exec --yes --package @tauri-apps/cli@2 -- tauri build --bundles nsis`。默认输出到 `src-tauri\target\release\bundle\nsis\`。
 - `npm run dev` 启动 Vite。单独在浏览器打开开发页面时，无法调用 Tauri 后端、托盘和划词钩子。
-- 可在 `src-tauri` 目录运行 `cargo fmt --check` 和 `cargo test --locked`。打包安装程序需要 Tauri CLI 及相应安装器工具链，当前仓库的 npm 脚本未包含安装包构建命令。
+- 可在 `src-tauri` 目录运行 `cargo fmt --check` 和 `cargo test --locked`。
 
 更多细节见 [技术文档](docs/TECHNICAL.md)、[源码目录](SOURCE_TREE.md)和[更新日志](CHANGELOG.md)。
 
