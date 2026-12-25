@@ -585,12 +585,24 @@ mod dictionary_explanation_tests {
     fn common_dictionary_prompt_covers_both_directions() {
         for chinese in [false, true] {
             let prompt = crate::dictionary::explanation_prompt(chinese);
-            for section in ["核心画面 / 一句话释义", "常见用法与搭配", "语境与近义辨析"]
-            {
+            for section in [
+                "核心画面 / 一句话释义",
+                "考试解析",
+                "常见用法与搭配",
+                "高频搭配与避坑提示",
+                "词性变化、语域与近义词对比",
+            ] {
                 assert!(prompt.contains(section));
             }
-            assert!(prompt.contains("仅在容易混淆时"));
-            assert!(prompt.contains("2 至 4 个"));
+            assert!(
+                prompt.find("核心画面 / 一句话释义").unwrap() < prompt.find("考试解析").unwrap()
+            );
+            assert!(prompt.find("考试解析").unwrap() < prompt.find("常见用法与搭配").unwrap());
+            assert!(prompt.contains("熟词生义"));
+            assert!(prompt.contains("形近词、易混词"));
+            assert!(prompt.contains("不要为了凑齐角度硬写"));
+            assert!(prompt.contains("4 至 5 个贴近生活"));
+            assert!(prompt.contains("450 至 800 个中文字符"));
             assert!(prompt.contains("==...=="));
         }
     }
