@@ -2528,6 +2528,7 @@ html[data-view="settings"] .cache-clear-button:hover:not(:disabled) { background
 html[data-view="settings"] .cache-generation-actions { justify-content: space-between; }
 html[data-view="settings"] .cache-concurrency-label { display: inline-flex; align-items: center; gap: 7px; margin-left: auto; color: #687384; font-size: 12px; }
 html[data-view="settings"] .cache-concurrency-label select { min-width: 64px; height: 34px; padding: 0 8px; border: 1px solid rgba(0,0,0,.1); border-radius: 8px; background: #fff; color: #334155; }
+html[data-view="settings"] .cache-word-preset-label { margin-left: 0; }
 html[data-view="settings"] .cache-word-preview, html[data-view="settings"] .cache-generation-progress { display: grid; gap: 8px; margin-top: 14px; padding: 12px; border: 1px solid rgba(37,99,235,.12); border-radius: 9px; background: #f8fbff; color: #526172; font-size: 12px; }
 html[data-view="settings"] .cache-word-preview strong, html[data-view="settings"] .cache-generation-summary strong { color: #334155; font-size: 13px; }
 html[data-view="settings"] .cache-word-preview small, html[data-view="settings"] .cache-generation-progress small { color: #7b8796; line-height: 1.5; overflow-wrap: anywhere; }

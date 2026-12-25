@@ -49,6 +49,7 @@ mod win {
         Foundation::{
             CloseHandle, GetLastError, GlobalFree, SetLastError, HWND, LPARAM, LRESULT, WPARAM,
         },
+        Globalization::{MultiByteToWideChar, CP_ACP},
         System::{
             DataExchange::{
                 CloseClipboard, EmptyClipboard, EnumClipboardFormats, GetClipboardData,
@@ -81,6 +82,9 @@ mod win {
             },
         },
     };
+
+    const CF_TEXT: u32 = 1;
+    const CF_UNICODETEXT: u32 = 13;
 
     #[derive(Clone, Copy)]
     struct MouseEvent {
@@ -928,15 +932,13 @@ mod win {
         }
 
         let result = unsafe {
-            let data = GetClipboardData(1); // CF_UNICODETEXT
-            if data.is_null() {
-                None
-            } else {
-                let size = GlobalSize(data);
+            let unicode_data = GetClipboardData(CF_UNICODETEXT);
+            if !unicode_data.is_null() {
+                let size = GlobalSize(unicode_data);
                 if size < std::mem::size_of::<u16>() || size > 4 * 1024 * 1024 {
                     None
                 } else {
-                    let pointer = GlobalLock(data).cast::<u16>();
+                    let pointer = GlobalLock(unicode_data).cast::<u16>();
                     if pointer.is_null() {
                         None
                     } else {
@@ -947,8 +949,51 @@ mod win {
                             .position(|unit| *unit == 0)
                             .unwrap_or(units.len());
                         let text = String::from_utf16_lossy(&units[..length]);
-                        GlobalUnlock(data);
+                        GlobalUnlock(unicode_data);
                         Some(text)
+                    }
+                }
+            } else {
+                let ansi_data = GetClipboardData(CF_TEXT);
+                if ansi_data.is_null() {
+                    None
+                } else {
+                    let size = GlobalSize(ansi_data);
+                    if size == 0 || size > 4 * 1024 * 1024 {
+                        None
+                    } else {
+                        let pointer = GlobalLock(ansi_data).cast::<u8>();
+                        if pointer.is_null() {
+                            None
+                        } else {
+                            let bytes = std::slice::from_raw_parts(pointer, size);
+                            let length = bytes.iter().position(|byte| *byte == 0).unwrap_or(size);
+                            let bytes = &bytes[..length];
+                            let wide_len = MultiByteToWideChar(
+                                CP_ACP,
+                                0,
+                                bytes.as_ptr(),
+                                bytes.len().min(i32::MAX as usize) as i32,
+                                std::ptr::null_mut(),
+                                0,
+                            );
+                            let text = if wide_len <= 0 {
+                                None
+                            } else {
+                                let mut wide = vec![0u16; wide_len as usize];
+                                let converted = MultiByteToWideChar(
+                                    CP_ACP,
+                                    0,
+                                    bytes.as_ptr(),
+                                    bytes.len().min(i32::MAX as usize) as i32,
+                                    wide.as_mut_ptr(),
+                                    wide_len,
+                                );
+                                (converted == wide_len).then(|| String::from_utf16_lossy(&wide))
+                            };
+                            GlobalUnlock(ansi_data);
+                            text
+                        }
                     }
                 }
             }

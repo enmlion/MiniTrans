@@ -571,7 +571,7 @@ impl DictionaryState {
             .map_err(|error| format!("提交清空缓存事务失败：{error}"))
     }
 
-    pub fn gk_words(&self) -> Result<Vec<String>, String> {
+    pub fn preset_words(&self, preset: &str) -> Result<Vec<String>, String> {
         let connections = self
             .connections
             .lock()
@@ -579,12 +579,61 @@ impl DictionaryState {
         let Some(ecdict) = connections.ecdict.as_ref() else {
             return Err("本地 ECDICT 尚未导入。".into());
         };
-        let mut statement = ecdict.prepare("SELECT word FROM stardict WHERE lower(COALESCE(tag, '')) LIKE '%gk%' ORDER BY word COLLATE NOCASE")
-            .map_err(|error| format!("查询 ECDICT 高考标签失败：{error}"))?;
-        let words = statement
-            .query_map([], |row| row.get::<_, String>(0))
-            .map_err(|error| format!("读取 ECDICT 高考词条失败：{error}"))?
-            .filter_map(Result::ok)
+        let preset = preset.trim().to_ascii_lowercase();
+        let (sql, parameter): (&str, Option<String>) = match preset.as_str() {
+            "gk" | "cet4" | "cet6" => (
+                "SELECT word FROM stardict WHERE lower(COALESCE(tag, '')) LIKE ?1 ORDER BY word COLLATE NOCASE",
+                Some(format!("%{preset}%")),
+            ),
+            "common" => {
+                let has_frq: bool = ecdict
+                    .query_row(
+                        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('stardict') WHERE name = 'frq')",
+                        [],
+                        |row| row.get(0),
+                    )
+                    .map_err(|error| format!("检查 ECDICT frq 字段失败：{error}"))?;
+                let has_oxford: bool = ecdict
+                    .query_row(
+                        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('stardict') WHERE name = 'oxford')",
+                        [],
+                        |row| row.get(0),
+                    )
+                    .map_err(|error| format!("检查 ECDICT oxford 字段失败：{error}"))?;
+                if has_frq {
+                    (
+                        "SELECT word FROM stardict WHERE CAST(COALESCE(frq, 0) AS INTEGER) > 0 ORDER BY CAST(frq AS INTEGER) ASC, word COLLATE NOCASE LIMIT 10000",
+                        None,
+                    )
+                } else if has_oxford {
+                    (
+                        "SELECT word FROM stardict WHERE CAST(COALESCE(oxford, 0) AS INTEGER) = 1 ORDER BY word COLLATE NOCASE LIMIT 10000",
+                        None,
+                    )
+                } else {
+                    return Err("当前 ECDICT 不包含 frq 或 oxford 字段，无法提取日常常用词。".into());
+                }
+            }
+            _ => return Err("不支持的 ECDICT 词表预设。".into()),
+        };
+        let mut statement = ecdict
+            .prepare(sql)
+            .map_err(|error| format!("准备 ECDICT 词表查询失败：{error}"))?;
+        let rows = match parameter {
+            Some(parameter) => statement
+                .query_map([parameter], |row| row.get::<_, String>(0))
+                .map_err(|error| format!("读取 ECDICT 词表失败：{error}"))?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|error| format!("读取 ECDICT 词条失败：{error}"))?,
+            None => statement
+                .query_map([], |row| row.get::<_, String>(0))
+                .map_err(|error| format!("读取 ECDICT 常用词失败：{error}"))?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|error| format!("读取 ECDICT 常用词条失败：{error}"))?,
+        };
+        let limit = if preset == "common" { 2500 } else { usize::MAX };
+        Ok(rows
+            .into_iter()
             .map(|word| word.trim().to_string())
             .filter(|word| {
                 !word.is_empty()
@@ -592,8 +641,8 @@ impl DictionaryState {
                         .bytes()
                         .all(|byte| byte.is_ascii_alphabetic() || matches!(byte, b'-' | b'\''))
             })
-            .collect();
-        Ok(words)
+            .take(limit)
+            .collect())
     }
 }
 
@@ -953,12 +1002,18 @@ mod tests {
         let database_path = root.join("ecdict.db");
         let database = Connection::open(&database_path).unwrap();
         database.execute_batch(
-            "CREATE TABLE stardict(word TEXT PRIMARY KEY, phonetic TEXT, translation TEXT, pos TEXT, exchange TEXT, tag TEXT);
-             INSERT INTO stardict VALUES('eat', 'i:t', 'v. 吃, 进食, 消耗\nn. 食物', 'v:80/n:20', 'p:ate/d:eaten/i:eating/3:eats/s:eats', 'zk gk');",
+            "CREATE TABLE stardict(word TEXT PRIMARY KEY, phonetic TEXT, translation TEXT, pos TEXT, exchange TEXT, tag TEXT, frq INTEGER, oxford INTEGER);
+             INSERT INTO stardict(word, phonetic, translation, pos, exchange, tag, frq, oxford) VALUES
+               ('eat', 'i:t', 'v. 吃, 进食, 消耗\nn. 食物', 'v:80/n:20', 'p:ate/d:eaten/i:eating/3:eats/s:eats', 'zk gk', 30, 0),
+               ('ant', NULL, NULL, NULL, NULL, 'cet4', 1, 1),
+               ('two words', NULL, NULL, NULL, NULL, 'gk', 2, 1);",
         ).unwrap();
         drop(database);
 
         let state = DictionaryState::new(root.clone());
+        assert_eq!(state.preset_words("common").unwrap(), vec!["ant", "eat"]);
+        assert_eq!(state.preset_words("gk").unwrap(), vec!["eat"]);
+        assert_eq!(state.preset_words("cet4").unwrap(), vec!["ant"]);
         let result = state.lookup("英汉互译：EAT").unwrap().unwrap();
         let result: serde_json::Value = serde_json::from_str(&result).unwrap();
         assert_eq!(result["word"], "eat");

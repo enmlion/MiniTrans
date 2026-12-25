@@ -595,8 +595,9 @@ mod dictionary_explanation_tests {
         dictionary_chinese_term_lookup_prompt, dictionary_chinese_translation_prompt,
         dictionary_translation_style_guidance, dictionary_translation_target_language,
         english_expression_correction_prompt, is_english_expression_candidate,
-        parse_expression_correction, parse_sentence_tool_result, selection_sentence_prompt,
-        sentence_tool_prompt, translation_cache_key,
+        is_single_ascii_english_word, parse_expression_correction, parse_sentence_tool_result,
+        selection_sentence_prompt, sentence_tool_prompt, structured_dictionary_word_card,
+        translation_cache_key,
     };
     use crate::config::AppConfig;
 
@@ -651,7 +652,7 @@ mod dictionary_explanation_tests {
     fn general_translation_cache_key_is_trimmed_and_isolated_by_target_model_and_mode() {
         let config = AppConfig::default();
         let (key, query) = translation_cache_key(&config, " run ", false);
-        assert!(key.starts_with("translate:v1:auto:zh-CN:general:"));
+        assert!(key.starts_with("translate:v3:auto:zh-CN:general:"));
         assert!(query.ends_with(":run"));
         assert_eq!(key, translation_cache_key(&config, "run", false).0);
         assert_ne!(key, translation_cache_key(&config, "run", true).0);
@@ -662,6 +663,37 @@ mod dictionary_explanation_tests {
         let mut changed_target = config;
         changed_target.target_language = "英语".into();
         assert_ne!(key, translation_cache_key(&changed_target, "run", false).0);
+    }
+
+    #[test]
+    fn dictionary_explanation_cache_reuses_the_entire_core_section_for_single_words() {
+        assert!(is_single_ascii_english_word(" command "));
+        assert!(!is_single_ascii_english_word("ice cream"));
+        assert!(!is_single_ascii_english_word("can't"));
+        assert!(!is_single_ascii_english_word("命令"));
+    }
+
+    #[test]
+    fn structured_word_card_keeps_core_highlight_and_adds_local_and_cached_details() {
+        let explanation = "### 核心画面 / 一句话释义\n`advance` 表示 ==推进、前进、提前==，核心是向前发展。\n\n### 常见用法与搭配\n- **advance a plan**（推进计划；强调进程向前）— We advanced the plan.（我们推进了计划。）\n- in advance（提前；常用于安排）— Please book in advance.（请提前预订。）\n- advance rapidly（迅速发展）— Technology advances rapidly.（科技发展迅速。）\n\n### 近义词与词性辨析\n略。";
+        let local_entry = serde_json::json!({
+            "definitions": [
+                {"pos": "v.", "meaning": "推进；前进"},
+                {"pos": "n.", "meaning": "进步；预付款"},
+                {"pos": "adj.", "meaning": "预先的"}
+            ],
+            "phonetic": "əd'vɑ:ns",
+            "uk_phonetic": "ədˈvɑːns",
+            "us_phonetic": "ədˈvæns"
+        })
+        .to_string();
+        let card = structured_dictionary_word_card(&explanation, Some(&local_entry)).unwrap();
+        assert!(card.starts_with("advance 表示 ==推进、前进、提前==，核心是向前发展。"));
+        assert!(card.contains("**词性**：v. 推进；前进；n. 进步；预付款；adj. 预先的"));
+        assert!(card.contains("**音标**：英 /ədˈvɑːns/；美 /ədˈvæns/"));
+        assert!(card.contains("**常见搭配**：\n  - advance a plan（推进计划；强调进程向前）"));
+        assert!(card.contains("**例句**：We advanced the plan.（我们推进了计划。）"));
+        assert_eq!(card.matches("\n  - ").count(), 3);
     }
 
     #[test]
@@ -994,12 +1026,13 @@ fn preview_word_list(
 }
 
 #[tauri::command]
-fn preview_gk_word_list(
+fn preview_ecdict_word_list(
+    preset: String,
     config: State<'_, config::ConfigState>,
     dictionary: State<'_, dictionary::DictionaryState>,
 ) -> Result<CacheWordPreview, String> {
-    let gk_words = dictionary.gk_words()?;
-    let (words, duplicates) = normalize_cache_words(&gk_words.join("\n"));
+    let words_from_ecdict = dictionary.preset_words(&preset)?;
+    let (words, duplicates) = normalize_cache_words(&words_from_ecdict.join("\n"));
     preview_cache_words(words, duplicates, &config.get(), &dictionary)
 }
 
@@ -1557,7 +1590,7 @@ fn translation_cache_key(
     model_digest.update(format!("{:?}\0{}", config.api_mode, model));
     let model_hash = format!("{:x}", model_digest.finalize());
     let mut digest = Sha256::new();
-    digest.update(b"minitrans-translate-v1\0auto\0");
+    digest.update(b"minitrans-translate-v3\0auto\0");
     digest.update(target.as_bytes());
     digest.update(b"\0");
     digest.update(mode.as_bytes());
@@ -1568,11 +1601,153 @@ fn translation_cache_key(
     digest.update(b"\0");
     digest.update(normalized_text.as_bytes());
     let key = format!(
-        "translate:v1:auto:{target}:{mode}:{model_hash}:{:x}",
+        "translate:v3:auto:{target}:{mode}:{model_hash}:{:x}",
         digest.finalize()
     );
     let query = format!("translate:auto:{target}:{mode}:{model}:{normalized_text}");
     (key, query)
+}
+
+fn is_single_ascii_english_word(text: &str) -> bool {
+    let word = text.trim();
+    !word.is_empty() && word.bytes().all(|byte| byte.is_ascii_alphabetic())
+}
+
+fn dictionary_section(response: &str, heading: &str) -> Option<Vec<String>> {
+    let mut in_core_section = false;
+    let mut paragraph = Vec::new();
+    for line in response.lines() {
+        let line = line.trim();
+        if line.starts_with("### ") {
+            if in_core_section {
+                break;
+            }
+            in_core_section = line.contains(heading);
+            continue;
+        }
+        if in_core_section && !line.is_empty() {
+            paragraph.push(line.to_string());
+        }
+    }
+    (in_core_section && !paragraph.is_empty()).then_some(paragraph)
+}
+
+fn clean_dictionary_markdown(text: &str) -> String {
+    text.replace("**", "")
+        .replace("__", "")
+        .replace("~~", "")
+        .replace('*', "")
+        .replace('_', "")
+        .replace('`', "")
+        .trim()
+        .to_string()
+}
+
+fn structured_dictionary_word_card(explanation: &str, local_entry: Option<&str>) -> Option<String> {
+    let core_lines = dictionary_section(explanation, "核心画面")?;
+    let core = core_lines
+        .iter()
+        .map(|line| clean_dictionary_markdown(line))
+        .collect::<Vec<_>>()
+        .join(" ");
+    if core.trim().is_empty() {
+        return None;
+    }
+
+    let local_entry =
+        local_entry.and_then(|entry| serde_json::from_str::<serde_json::Value>(entry).ok());
+    let mut output = core;
+    let definitions = local_entry
+        .as_ref()
+        .and_then(|entry| entry.get("definitions"))
+        .and_then(serde_json::Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| {
+                    let pos = item.get("pos")?.as_str()?.trim();
+                    let meaning = item.get("meaning")?.as_str()?.trim();
+                    (!pos.is_empty() && !meaning.is_empty())
+                        .then(|| format!("{pos} {}", meaning.replace(['\n', '\r'], " ")))
+                })
+                .take(4)
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    if !definitions.is_empty() {
+        output.push_str(&format!("\n\n- **词性**：{}", definitions.join("；")));
+    }
+
+    let phonetic = local_entry.as_ref().and_then(|entry| {
+        let uk = entry
+            .get("uk_phonetic")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default()
+            .trim();
+        let us = entry
+            .get("us_phonetic")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default()
+            .trim();
+        let general = entry
+            .get("phonetic")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default()
+            .trim();
+        let format = |value: &str| {
+            let value = value.trim_matches('/');
+            if value.is_empty() {
+                String::new()
+            } else {
+                format!("/{value}/")
+            }
+        };
+        let value = match (uk.is_empty(), us.is_empty()) {
+            (false, false) => format!("英 {}；美 {}", format(uk), format(us)),
+            (false, true) => format!("英 {}", format(uk)),
+            (true, false) => format!("美 {}", format(us)),
+            (true, true) => format(general),
+        };
+        (!value.is_empty()).then_some(value)
+    });
+    if let Some(phonetic) = phonetic {
+        output.push_str(&format!("\n- **音标**：{phonetic}"));
+    }
+
+    let collocations = dictionary_section(explanation, "常见用法")
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|line| {
+            let line = line.trim().trim_start_matches(['-', '*', ' ']);
+            let line = line
+                .trim_start_matches(|character: char| {
+                    character.is_ascii_digit() || character == '.'
+                })
+                .trim();
+            if line.is_empty() {
+                return None;
+            }
+            let (collocation, example) = line.split_once('—').unwrap_or((line, ""));
+            let collocation = clean_dictionary_markdown(collocation);
+            let example = clean_dictionary_markdown(example);
+            (!collocation.is_empty()).then_some((collocation, example))
+        })
+        .take(3)
+        .collect::<Vec<_>>();
+    if !collocations.is_empty() {
+        output.push_str("\n- **常见搭配**：");
+        for (collocation, _) in &collocations {
+            output.push_str(&format!("\n  - {collocation}"));
+        }
+        if let Some(example) = collocations
+            .iter()
+            .map(|(_, example)| example)
+            .find(|example| !example.is_empty())
+        {
+            output.push_str(&format!("\n- **例句**：{example}"));
+        }
+    }
+    Some(output)
 }
 
 fn cached_translation(
@@ -2626,6 +2801,32 @@ async fn translate(
             cached: true,
         });
     }
+    if !force_refresh
+        && !force_sentence
+        && config.target_language == "中文（简体）"
+        && is_single_ascii_english_word(&text)
+    {
+        let explanation_key = cache_word_key(&config, text.trim());
+        if let Some(explanation) = dictionary.cached_explanation(&explanation_key)? {
+            let local_entry = dictionary.lookup(text.trim())?;
+            if let Some(translated) =
+                structured_dictionary_word_card(&explanation, local_entry.as_deref())
+            {
+                if let Err(error) =
+                    dictionary.save_explanation(&cache_key, &cache_query, &translated)
+                {
+                    startup_log(&format!(
+                        "translation cache write failed after dictionary cache reuse: {error}"
+                    ));
+                }
+                translation.finish(request_id);
+                return Ok(TranslationResult {
+                    text: translated,
+                    cached: true,
+                });
+            }
+        }
+    }
     let translation_future = translator::translate(&app, &config, text, request_id);
     let cancellation_future = wait_for_cancellation(cancelled);
     tokio::pin!(translation_future);
@@ -2912,7 +3113,7 @@ pub fn run() -> tauri::Result<()> {
             import_word_cache,
             clear_word_cache,
             preview_word_list,
-            preview_gk_word_list,
+            preview_ecdict_word_list,
             cache_generation_status,
             cache_generation_control,
             start_cache_generation,

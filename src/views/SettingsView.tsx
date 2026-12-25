@@ -86,6 +86,7 @@ export default function SettingsView({ config, onCacheDirectoryChanged, onResetD
   const [cacheNotice, setCacheNotice] = useState('');
   const [wordPreview, setWordPreview] = useState<WordPreview | null>(null);
   const [wordConcurrency, setWordConcurrency] = useState(3);
+  const [ecdictPreset, setEcdictPreset] = useState<'common' | 'gk' | 'cet4' | 'cet6'>('gk');
   const [cacheGeneration, setCacheGeneration] = useState<CacheGenerationProgress | null>(null);
   const downloadRequestId = useRef(0);
   useEffect(() => {
@@ -235,14 +236,14 @@ export default function SettingsView({ config, onCacheDirectoryChanged, onResetD
       if (!preview.words.length) setCacheNotice('词表中没有识别到有效词条。');
     } catch (reason) { setCacheNotice(`读取词表失败：${String(reason)}`); }
   };
-  const chooseGkList = async () => {
+  const chooseEcdictList = async () => {
     setCacheNotice('');
     try {
-      const preview = await invoke<WordPreview>('preview_gk_word_list');
+      const preview = await invoke<WordPreview>('preview_ecdict_word_list', { preset: ecdictPreset });
       setWordPreview(preview);
       setCacheGeneration((current) => current && ['running', 'paused', 'stopping'].includes(current.state) ? current : null);
-      if (!preview.words.length) setCacheNotice('本地 ECDICT 中没有识别到 gk 标签词条。');
-    } catch (reason) { setCacheNotice(`读取高考词表失败：${String(reason)}`); }
+      if (!preview.words.length) setCacheNotice('本地 ECDICT 中没有识别到该预设的有效词条。');
+    } catch (reason) { setCacheNotice(`读取 ECDICT 词表失败：${String(reason)}`); }
   };
   const startCacheGeneration = async (words = wordPreview?.words ?? []) => {
     if (!words.length) { setCacheNotice('请先载入并预览有效词表。'); return; }
@@ -386,8 +387,8 @@ export default function SettingsView({ config, onCacheDirectoryChanged, onResetD
           </CardContent></Card>
 
           <Card className="settings-section mac-settings-card shadcn-settings-card cache-management-card" aria-label="批量预生成词典讲解"><CardHeader>批量预生成缓存</CardHeader><CardContent>
-            <p className="cache-management-description">选择 UTF-8、逗号或换行分隔的 .txt 词表，或从只读 ECDICT 提取带 gk 标签的词。使用当前 AI 服务按通用词典模式生成，并复用统一缓存 key。</p>
-            <div className="cache-management-actions cache-generation-actions"><div className="cache-source-actions"><Button type="button" variant="secondary" disabled={cacheBusy || cacheGeneration?.state === 'running'} onClick={() => void chooseWordList()}>选择 .txt 词表</Button><Button type="button" variant="secondary" disabled={cacheBusy || cacheGeneration?.state === 'running'} onClick={() => void chooseGkList()}>从 ECDICT 载入高考词</Button></div><label className="cache-concurrency-label">并发<select value={wordConcurrency} onChange={(event) => setWordConcurrency(Number(event.target.value))}>{[1, 2, 3, 4, 5].map((value) => <option key={value} value={value}>{value}</option>)}</select></label></div>
+            <p className="cache-management-description">选择 UTF-8、逗号或换行分隔的 .txt 词表，或从只读 ECDICT 载入内置词表（日常常用 / 高考 / 四级 / 六级）。使用当前 AI 服务按通用词典模式生成，并复用统一缓存 key。</p>
+            <div className="cache-management-actions cache-generation-actions"><div className="cache-source-actions"><Button type="button" variant="secondary" disabled={cacheBusy || cacheGeneration?.state === 'running'} onClick={() => void chooseWordList()}>选择 .txt 词表</Button><label className="cache-concurrency-label cache-word-preset-label">词表<select aria-label="ECDICT 内置词表" value={ecdictPreset} disabled={cacheBusy || cacheGeneration?.state === 'running'} onChange={(event) => setEcdictPreset(event.target.value as typeof ecdictPreset)}><option value="common">日常常用单词</option><option value="gk">高考单词</option><option value="cet4">四级</option><option value="cet6">六级</option></select></label><Button type="button" variant="secondary" disabled={cacheBusy || cacheGeneration?.state === 'running'} onClick={() => void chooseEcdictList()}>载入词表</Button></div><label className="cache-concurrency-label">并发<select value={wordConcurrency} onChange={(event) => setWordConcurrency(Number(event.target.value))}>{[1, 2, 3, 4, 5].map((value) => <option key={value} value={value}>{value}</option>)}</select></label></div>
             {wordPreview && <div className="cache-word-preview"><strong>已识别 {wordPreview.words.length} 个词</strong><span>跳过 {wordPreview.duplicates} 个重复项，其中 {wordPreview.cached} 个已命中缓存，待生成 {wordPreview.pending} 个</span><small>预览：{wordPreview.words.slice(0, 10).join('、') || '无'}</small><div className="cache-management-actions cache-preview-actions"><Button type="button" disabled={!wordPreview.pending || cacheBusy || cacheGeneration?.state === 'running'} onClick={() => void startCacheGeneration()}><Play size={14} />开始生成</Button><Button type="button" variant="secondary" className="cache-refresh-button" disabled={cacheBusy || ['running', 'paused', 'stopping'].includes(cacheGeneration?.state ?? '')} onClick={clearWordPreview}>清空</Button></div></div>}
             {cacheGeneration && <div className="cache-generation-progress" role="status"><div className="cache-generation-summary"><strong>{cacheGeneration.state === 'running' ? '正在生成' : cacheGeneration.state === 'paused' ? '已暂停' : cacheGeneration.state === 'stopping' ? '正在停止' : cacheGeneration.state === 'stopped' ? '已停止' : '任务完成'}</strong><span>{cacheGeneration.total} 总数 / {cacheGeneration.completed} 已完成 / {cacheGeneration.skippedCached} 跳过（已缓存） / {cacheGeneration.failedWords.length} 失败</span></div><div className="cache-generation-track"><span style={{ width: `${cacheGeneration.total ? Math.min(100, cacheGeneration.completed / cacheGeneration.total * 100) : 0}%` }} /></div><small>当前：{cacheGeneration.currentWords.join('、') || '—'}</small>{cacheGeneration.failedWords.length > 0 && <small className="cache-generation-failures">失败词条：{cacheGeneration.failedWords.slice(0, 30).join('、')}{cacheGeneration.failedWords.length > 30 ? '…' : ''}</small>}<div className="cache-management-actions">{cacheGeneration.state === 'running' && <Button type="button" variant="secondary" onClick={() => void controlCacheGeneration('pause')}>暂停</Button>}{cacheGeneration.state === 'paused' && <Button type="button" variant="secondary" onClick={() => void controlCacheGeneration('resume')}>继续</Button>}{['running', 'paused'].includes(cacheGeneration.state) && <Button type="button" variant="ghost" onClick={() => void controlCacheGeneration('stop')}><Square size={13} />停止</Button>}{cacheGeneration.failedWords.length > 0 && ['completed', 'stopped'].includes(cacheGeneration.state) && <Button type="button" variant="secondary" onClick={() => void startCacheGeneration(cacheGeneration.failedWords)}>重试失败项</Button>}</div></div>}
           </CardContent></Card>

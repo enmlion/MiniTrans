@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { Children, cloneElement, isValidElement, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import ReactMarkdown, { type Components } from 'react-markdown';
 import type { Pluggable, PluggableList } from 'unified';
 import type { TextRevealStyle, MotionLevel } from '../types';
@@ -98,14 +98,37 @@ export function ScrambledText({ text, motion }: { text: string; motion: MotionLe
   return <span ref={elementRef} className="text-reveal-new text-reveal-scramble">{display}</span>;
 }
 
-export default function AnimatedMarkdown({ text, style, motion }: { text: string; style: TextRevealStyle; motion: MotionLevel }) {
+function renderCoreHighlights(children: ReactNode): ReactNode {
+  return Children.map(children, (child) => {
+    if (typeof child === 'string') {
+      const matches = [...child.matchAll(/==([\s\S]+?)==/gu)];
+      if (matches.length === 0) return child;
+      const nodes: ReactNode[] = [];
+      let cursor = 0;
+      for (const match of matches) {
+        const index = match.index ?? 0;
+        if (index > cursor) nodes.push(child.slice(cursor, index));
+        nodes.push(<mark className="dictionary-core-highlight" key={`core-${index}`}>{match[1]}</mark>);
+        cursor = index + match[0].length;
+      }
+      if (cursor < child.length) nodes.push(child.slice(cursor));
+      return nodes;
+    }
+    if (isValidElement<{ children?: ReactNode }>(child)) {
+      return cloneElement(child, undefined, renderCoreHighlights(child.props.children));
+    }
+    return child;
+  });
+}
+
+export default function AnimatedMarkdown({ text, style, motion, highlightCore = false }: { text: string; style: TextRevealStyle; motion: MotionLevel; highlightCore?: boolean }) {
   const previousText = useRef('');
   const rehypePlugins = useMemo<PluggableList>(() => [makeRevealPlugin(previousText)], []);
   const components = useMemo<Components>(() => ({
     strong: ({ children }: { children?: React.ReactNode }) => <strong className="font-semibold">{children}</strong>,
     ul: ({ children }: { children?: React.ReactNode }) => <ul className="list-disc pl-4 my-2 space-y-1">{children}</ul>,
     li: ({ children }: { children?: React.ReactNode }) => <li className="pl-0.5">{children}</li>,
-    p: ({ children }: { children?: React.ReactNode }) => <p className="my-2 first:mt-0 last:mb-0">{children}</p>,
+    p: ({ children }: { children?: React.ReactNode }) => <p className="my-2 first:mt-0 last:mb-0">{highlightCore ? renderCoreHighlights(children) : children}</p>,
     ol: ({ children }: { children?: React.ReactNode }) => <ol className="list-decimal pl-4 my-2 space-y-1">{children}</ol>,
     span: ({ children, className, node: _node, ...props }) => {
       if (className?.split(' ').includes('text-reveal-new')) {
@@ -114,7 +137,7 @@ export default function AnimatedMarkdown({ text, style, motion }: { text: string
       }
       return <span {...props} className={className}>{children}</span>;
     },
-  }), [style, motion]);
+  }), [style, motion, highlightCore]);
 
   return <ReactMarkdown skipHtml rehypePlugins={rehypePlugins} components={components}>{text}</ReactMarkdown>;
 }
