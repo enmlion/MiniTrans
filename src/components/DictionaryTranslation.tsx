@@ -9,7 +9,7 @@ import { Select } from '@/components/ui/select';
 import AnimatedMarkdown from '@/components/AnimatedMarkdown';
 import TranslationLoading from '@/components/TranslationLoading';
 import ReadAloudButton from '@/components/ReadAloudButton';
-import type { DictionaryAiMode, DictionaryDifficulty, LoadingStyle, MotionLevel, TextRevealStyle, TranslationConfig } from '@/types';
+import type { DictionaryAiMode, LoadingStyle, MotionLevel, TextRevealStyle, TranslationConfig } from '@/types';
 
 type DictionaryEntry = {
   word: string;
@@ -40,21 +40,7 @@ const TRANSLATION_STYLES: { id: TranslationStyle; label: string; instruction: st
   { id: 'friendly', label: '友好的', instruction: '采用亲切友好的表达，语气温和自然。' },
 ];
 
-const DIFFICULTY_LABELS: Record<DictionaryDifficulty, string> = {
-  normal: '普通模式',
-  elementary: '小学英语词典',
-  middle: '初中英语词典',
-  high: '高中英语词典',
-  university: '大学英语词典',
-};
-
-const DIFFICULTY_PRESENTATION: Record<DictionaryDifficulty, { subtitle: string; loading: string; lookupLoading: string; highlight: string }> = {
-  normal: { subtitle: '日常词义、常用表达与自然例句', loading: 'AI 正在整理日常释义与例句…', lookupLoading: '正在整理日常释义与用法…', highlight: '常用表达' },
-  elementary: { subtitle: '用通俗短句掌握核心词义与基础搭配', loading: 'AI 正在整理基础释义与简单例句…', lookupLoading: '正在整理基础释义与简单用法…', highlight: '记忆提示 / 短语' },
-  middle: { subtitle: '面向初中阅读的词义、词形与高频搭配', loading: 'AI 正在整理初中词义与高频搭配…', lookupLoading: '正在整理初中词义与词形…', highlight: '高频搭配 / 易错点' },
-  high: { subtitle: '面向高中阅读、完形与高考词汇的语境讲解', loading: 'AI 正在整理高考考点与语境…', lookupLoading: '正在整理高中释义与语境用法…', highlight: '高考考点 / 搭配' },
-  university: { subtitle: '面向四六级、考研与学术阅读的词义辨析', loading: 'AI 正在整理词义辨析与高阶搭配…', lookupLoading: '正在整理进阶释义与学术用法…', highlight: '进阶辨析 / 搭配' },
-};
+const DICTIONARY_SUBTITLE = '释义、搭配与语境辨析';
 
 function isLongTextQuery(text: string) {
   return /[.!?;。！？\n]/u.test(text) || Array.from(text).length >= 24 || text.split(/\s+/u).filter(Boolean).length >= 7;
@@ -81,16 +67,13 @@ const FIXED_DICTIONARY_PHRASES = new Set([
   'look forward to', 'once upon a time', 'out of date', 'take care of', 'the day before',
 ]);
 
-const RECOMMENDED_TERMS: Record<DictionaryDifficulty, string[]> = {
-  normal: ['serendipity', 'once in a blue moon', 'cozy', 'wanderlust', 'break a leg', 'figure out', 'kindred spirit'],
-  elementary: ['rainbow', 'brave', 'together', 'look after', 'have fun', 'wonderful', 'step by step'],
-  middle: ['give up', 'be used to', 'achieve', 'confidence', 'take part in', 'deal with', 'make a difference'],
-  high: ['break a leg', 'address', 'figure out', 'serendipity', 'take off', 'account for', 'come across'],
-  university: ['nuance', 'paradigm', 'serendipity', 'contemplate', 'underscore', 'ambiguous', 'in retrospect'],
-};
+const RECOMMENDED_TERMS = [
+  'brave', 'address', 'come across', 'cozy', 'take off', 'figure out',
+  'serendipity', 'take care of', 'make a difference', 'nuance', 'deal with',
+];
 
-function chooseRecommendedTerms(difficulty: DictionaryDifficulty) {
-  const pool = [...(RECOMMENDED_TERMS[difficulty] ?? RECOMMENDED_TERMS.high)];
+function chooseRecommendedTerms() {
+  const pool = [...RECOMMENDED_TERMS];
   for (let index = pool.length - 1; index > 0; index -= 1) {
     const swap = Math.floor(Math.random() * (index + 1));
     [pool[index], pool[swap]] = [pool[swap], pool[index]];
@@ -250,14 +233,14 @@ function parseEntry(raw: string): DictionaryEntry {
   };
 }
 
-export default function DictionaryTranslation({ aiMode, difficulty, motionLevel, loadingStyle, textRevealStyle, model, readingSettings, onToggleSidebar, sidebarCollapsed, isActive }: { aiMode: DictionaryAiMode; difficulty: DictionaryDifficulty; motionLevel: MotionLevel; loadingStyle: LoadingStyle; textRevealStyle: TextRevealStyle; model: string; readingSettings: Pick<TranslationConfig, 'readingEngine' | 'ttsBaseUrl' | 'ttsApiKey' | 'ttsModel' | 'ttsVoiceUs' | 'ttsVoiceUk' | 'ttsAccent' | 'ttsRate' | 'ttsAutoPronounce' | 'ttsHoverPronounce'>; onToggleSidebar: () => void; sidebarCollapsed: boolean; isActive: boolean }) {
+export default function DictionaryTranslation({ aiMode, motionLevel, loadingStyle, textRevealStyle, model, readingSettings, onToggleSidebar, sidebarCollapsed, isActive }: { aiMode: DictionaryAiMode; motionLevel: MotionLevel; loadingStyle: LoadingStyle; textRevealStyle: TextRevealStyle; model: string; readingSettings: Pick<TranslationConfig, 'readingEngine' | 'ttsBaseUrl' | 'ttsApiKey' | 'ttsModel' | 'ttsVoiceUs' | 'ttsVoiceUk' | 'ttsAccent' | 'ttsRate' | 'ttsAutoPronounce' | 'ttsHoverPronounce'>; onToggleSidebar: () => void; sidebarCollapsed: boolean; isActive: boolean }) {
   const [query, setQuery] = useState('');
   const [autoPronounceToken, setAutoPronounceToken] = useState(0);
   const [autoPronouncePending, setAutoPronouncePending] = useState(false);
   const [hasSearched, setHasSearched] = useState(false);
   const [initialLayoutReady, setInitialLayoutReady] = useState(false);
   const [greeting, setGreeting] = useState(getTimeGreeting);
-  const [recommendedTerms, setRecommendedTerms] = useState(() => chooseRecommendedTerms(difficulty));
+  const [recommendedTerms, setRecommendedTerms] = useState(() => chooseRecommendedTerms());
   const isComposingRef = useRef(false);
   const [direction, setDirection] = useState('英汉互译');
   const [entry, setEntry] = useState<DictionaryEntry | null>(null);
@@ -320,8 +303,6 @@ export default function DictionaryTranslation({ aiMode, difficulty, motionLevel,
   const partOfSpeechDefinitions = entry?.definitions?.length
     ? entry.definitions
     : parseAiPartOfSpeechDefinitions(explanation);
-  const difficultyLabel = DIFFICULTY_LABELS[difficulty] ?? DIFFICULTY_LABELS.high;
-  const difficultyPresentation = DIFFICULTY_PRESENTATION[difficulty] ?? DIFFICULTY_PRESENTATION.high;
 
   useEffect(() => {
     const timer = window.setInterval(() => setGreeting(getTimeGreeting()), 60_000);
@@ -340,8 +321,8 @@ export default function DictionaryTranslation({ aiMode, difficulty, motionLevel,
   }, []);
 
   useEffect(() => {
-    if (!hasSearched) setRecommendedTerms(chooseRecommendedTerms(difficulty));
-  }, [difficulty, hasSearched]);
+    if (!hasSearched) setRecommendedTerms(chooseRecommendedTerms());
+  }, [hasSearched]);
 
   useEffect(() => {
     if (!readingSettings.ttsAutoPronounce) setAutoPronouncePending(false);
@@ -782,7 +763,7 @@ export default function DictionaryTranslation({ aiMode, difficulty, motionLevel,
     <div className="dictionary-heading">
       {sidebarCollapsed && <button type="button" className="sidebar-toggle-button sidebar-toggle-dictionary" aria-label="展开侧边栏" title="展开侧边栏" onClick={onToggleSidebar}><PanelLeftOpen size={18} /></button>}
       <div className="dictionary-title-icon"><BookOpen size={20} /></div>
-      <div className="dictionary-heading-copy"><h2>{difficultyLabel}</h2><p>{difficultyPresentation.subtitle}</p></div>
+      <div className="dictionary-heading-copy"><h2>MiniTrans 词典</h2><p>{DICTIONARY_SUBTITLE}</p></div>
       <button type="button" className={`dictionary-pin-button ${windowPinned ? 'is-pinned' : ''}`} title={windowPinned ? '取消置顶' : '置顶窗口'} aria-label={windowPinned ? '取消置顶' : '置顶窗口'} aria-pressed={windowPinned} disabled={pinBusy} onClick={() => void toggleWindowPin()}>{windowPinned ? <Pin size={16} /> : <PinOff size={16} />}</button>
     </div>
     <div ref={dictionaryStageRef} className={`dictionary-search-stage ${hasSearched ? 'has-results' : 'is-idle'}`}>
@@ -790,7 +771,7 @@ export default function DictionaryTranslation({ aiMode, difficulty, motionLevel,
       <div className="dictionary-welcome-art" aria-hidden="true"><span className="dictionary-welcome-card dictionary-welcome-card-latin">A</span><span className="dictionary-welcome-swap">⇄</span><span className="dictionary-welcome-card dictionary-welcome-card-translation">译</span></div>
       <h3>{greeting}</h3>
       <p>查词、理解用法，也把好表达记下来</p>
-      <div className="dictionary-recommendations"><span className="dictionary-recommendation-label">试试查</span>{recommendedTerms.map((term) => <button key={term} type="button" onClick={() => { setQuery(term); void search(term); }}>{term}</button>)}<button type="button" className="dictionary-recommendation-refresh" aria-label="换一批推荐词" title="换一批" onClick={() => setRecommendedTerms(chooseRecommendedTerms(difficulty))}><RefreshCw size={13} /></button></div>
+      <div className="dictionary-recommendations"><span className="dictionary-recommendation-label">试试查</span>{recommendedTerms.map((term) => <button key={term} type="button" onClick={() => { setQuery(term); void search(term); }}>{term}</button>)}<button type="button" className="dictionary-recommendation-refresh" aria-label="换一批推荐词" title="换一批" onClick={() => setRecommendedTerms(chooseRecommendedTerms())}><RefreshCw size={13} /></button></div>
     </div>
     <section ref={searchCardRef} className={`dictionary-search-card ${composerMode === 'sentence' ? 'composer-mode-sentence' : ''}`}>
       <div className="dictionary-direction-row"><Select id="dictionary-direction" aria-label="翻译方向" containerClassName="dictionary-direction-select-wrap" className="dictionary-direction-select" value={direction} onChange={(event) => setDirection(event.target.value)}><option>英汉互译</option><option>英译汉</option><option>汉译英</option></Select></div>
@@ -801,7 +782,7 @@ export default function DictionaryTranslation({ aiMode, difficulty, motionLevel,
 
     <div ref={dictionaryResultsZoneRef} className={`dictionary-results-zone ${hasSearched ? 'is-open' : 'is-closed'} ${error || entry || textTranslation || textTranslationError ? 'has-rendered-result' : ''}`} aria-hidden={!hasSearched}>
     {error && <div className="dictionary-error" role="alert">{error}</div>}
-    {busy && !textTranslationMode && <section className="dictionary-loading"><span className="dictionary-search-spinner" /><span>{difficultyPresentation.lookupLoading}</span></section>}
+    {busy && !textTranslationMode && <section className="dictionary-loading"><span className="dictionary-search-spinner" /><span>正在整理释义与用法…</span></section>}
 
     {textTranslationMode && <section key={resultQuery} className={`dictionary-card dictionary-sentence-card ${translationOnlyMode ? 'dictionary-translation-only-card' : ''}`}>
       {!translationOnlyMode && <div ref={translationTabsRef} className="dictionary-translation-tabs" role="tablist" aria-label="译文风格"><span className="dictionary-translation-indicator" aria-hidden="true" style={{ width: `${translationIndicator.width}px`, transform: `translateX(${translationIndicator.x}px)` }} />{TRANSLATION_STYLES.map((style) => <button key={style.id} type="button" role="tab" aria-selected={translationStyle === style.id} className={translationStyle === style.id ? 'active' : ''} onClick={() => { setTranslationStyle(style.id); setTranslationStyleEpoch((epoch) => epoch + 1); if (resultQuery) void translateLongText(resultQuery, direction, style.id); }}>{style.label}</button>)}</div>}
@@ -834,10 +815,10 @@ export default function DictionaryTranslation({ aiMode, difficulty, motionLevel,
         {!sentenceMode && (!chineseTermMode || !/\s/u.test(entry.word.trim())) && wordForms.length > 0 && <div className="dictionary-forms">{wordForms.map((item, index) => { const separator = item.indexOf(' '); const label = separator < 0 ? item : item.slice(0, separator); const form = separator < 0 ? '' : item.slice(separator + 1); return <span className="dictionary-form-item" key={`${index}-${item}`}><span className="dictionary-form-label">{label}</span>{form && <strong>{form}</strong>}</span>; })}</div>}
       </section>
 
-      <section key={`${resultQuery}-${entry.word}-explanation`} className={`dictionary-card dictionary-explanation-card dictionary-ai-mode-${difficulty}`}>
-        <div className="dictionary-ai-heading"><div><h3 className="dictionary-section-heading">{localHit ? 'AI 深度讲解' : '核心释义'}</h3>{localHit && <small className="dictionary-ai-subtitle">{difficultyPresentation.subtitle}</small>}</div>{localHit && <div className="dictionary-ai-actions">{explanationCached && <small>缓存命中</small>}{!explanationBusy && <Button type="button" variant="secondary" onClick={() => void explain(chineseTermMode ? resultQuery : entry.word || query.trim(), Boolean(explanation))}><Sparkles size={14} />{explanation ? '重新讲解' : 'AI 讲解'}</Button>}</div>}</div>
-        {localHit ? <>{explanationBusy && !explanation && <p className="dictionary-ai-state">{difficultyPresentation.loading}</p>}{explanation && <ReactMarkdown className="dictionary-ai-markdown" components={AI_MARKDOWN_COMPONENTS}>{stableCoreHighlights(sanitizeExplanation(explanation).replace(/^(#{3}\s*)[•·]\s*/gmu, '$1'), explanationBusy)}</ReactMarkdown>}{explanationError && <p className="dictionary-error">{explanationError}</p>}</> : <>
-        {entry.summary_highlight && <p className="dictionary-highlight"><strong className="dictionary-highlight-label">{difficultyPresentation.highlight}</strong>{entry.summary_highlight}</p>}
+      <section key={`${resultQuery}-${entry.word}-explanation`} className="dictionary-card dictionary-explanation-card">
+        <div className="dictionary-ai-heading"><div><h3 className="dictionary-section-heading">{localHit ? 'AI 深度讲解' : '核心释义'}</h3>{localHit && <small className="dictionary-ai-subtitle">{DICTIONARY_SUBTITLE}</small>}</div>{localHit && <div className="dictionary-ai-actions">{explanationCached && <small>缓存命中</small>}{!explanationBusy && <Button type="button" variant="secondary" onClick={() => void explain(chineseTermMode ? resultQuery : entry.word || query.trim(), Boolean(explanation))}><Sparkles size={14} />{explanation ? '重新讲解' : 'AI 讲解'}</Button>}</div>}</div>
+        {localHit ? <>{explanationBusy && !explanation && <p className="dictionary-ai-state">AI 正在整理释义与搭配…</p>}{explanation && <ReactMarkdown className="dictionary-ai-markdown" components={AI_MARKDOWN_COMPONENTS}>{stableCoreHighlights(sanitizeExplanation(explanation).replace(/^(#{3}\s*)[•·]\s*/gmu, '$1'), explanationBusy)}</ReactMarkdown>}{explanationError && <p className="dictionary-error">{explanationError}</p>}</> : <>
+        {entry.summary_highlight && <p className="dictionary-highlight"><strong className="dictionary-highlight-label">常见用法与搭配</strong>{entry.summary_highlight}</p>}
         {!sentenceMode && entry.summary && entry.summary !== entry.summary_highlight && <p className="dictionary-summary">{entry.summary}</p>}
         {!!entry.context_tips.length && <div className="dictionary-tip-group"><h4>怎么根据语境判断</h4><ul>{entry.context_tips.slice(0, 4).map((tip, index) => <li key={`${index}-${tip}`}>{tip}</li>)}</ul></div>}
         {!!entry.collocations.length && <div className="dictionary-tip-group dictionary-collocation-group"><h4>常见搭配和词形</h4><ul>{entry.collocations.slice(0, 5).map((item, index) => <li key={`${index}-${item.phrase}`}><strong>{item.phrase}</strong><span>{item.note}</span></li>)}</ul></div>}

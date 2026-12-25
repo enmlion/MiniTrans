@@ -326,66 +326,11 @@ const DICTIONARY_LOOKUP_SCHEMA: &str = r#"你是一名英语词典老师。请�
   "synonyms": [{"word": "同近义词", "pos": "词性", "meaning": "中文释义与细微辨析"}],
   "etymology": "简洁易记的词源或记忆提示（控制在 80 字内）"
 }
-所有 `collocations`、`phrases`、例句和英文用法都必须同时包含中文翻译。不要只输出纯英文，不要用分号把多条短语或例句拼成一行。不要自动添加与当前模式无关的考试标签、标题或板块。"#;
+所有 `collocations`、`phrases`、例句和英文用法都必须同时包含中文翻译。不要只输出纯英文，不要用分号把多条短语或例句拼成一行。使用直白中文和自然例句，不添加年级、考试标签或无关板块。"#;
 
-fn dictionary_lookup_mode_guidance(mode: &str) -> &'static str {
-    match mode {
-        "normal" => "当前为普通模式。使用日常、实用、自然的释义和例句，不出现考试、高考、完形或应试术语。",
-        "elementary" | "primary" => "当前为小学模式。使用儿童易懂的短句和浅显词汇，突出简单读音、拼写记忆和日常短语，不出现高中或大学术语。",
-        "middle" => "当前为初中模式。面向基础阅读，突出常见义、基础词形、高频搭配和简短易错提醒，不使用高考专属标题。",
-        "university" => "当前为大学模式。面向四六级、考研和学术阅读，突出多义辨析、高阶搭配、近义词和学术语境，不使用中小学应试模板。",
-        _ => "当前为高中模式。面向高中阅读和完形，允许使用熟词生义、高考考点、固定搭配和语境判断等高中专属内容。",
-    }
-}
-
-fn dictionary_difficulty_guidance(mode: &str) -> &'static str {
-    match mode {
-        "normal" => "普通模式：简洁直白地覆盖核心意思与实用搭配，适合快速查词。",
-        "elementary" | "primary" => {
-            "小学模式：使用最通俗的短句和日常画面，避免语法术语，搭配简单短语。"
-        }
-        "middle" => "初中模式：侧重基础词性、核心画面和常见固定搭配，表达清楚易懂。",
-        "university" => "大学模式：侧重抽象引申逻辑、学术或正式语境译法及细微语义辨析。",
-        _ => "高中模式：突出一词多义的联系、近义词辨析、熟词生义和高频短语的语气差异。",
-    }
-}
-
-fn dictionary_explanation_prompt(mode: &str) -> String {
-    let depth = dictionary_difficulty_guidance(mode);
-    let contrast_guidance = match mode {
-        "elementary" | "primary" => {
-            "用简单生活画面说明几种意思之间的联系，不讲语法术语，只用短句和孩子熟悉的词。"
-        }
-        "middle" => "说明核心画面怎样延伸，并解释常见词性或搭配变化怎样影响中文意思。",
-        "high" => "解释一词多义的联系、近义词差别，以及词性或宾语变化怎样影响译法和语气。",
-        "university" => {
-            "分析抽象引申逻辑、近义词细微差别，以及词性或宾语变化带来的语义和语体差异。"
-        }
-        _ => "简洁说明核心画面如何延伸、常见近义词有什么不同，以及常见搭配如何影响译法。",
-    };
+fn dictionary_chinese_term_lookup_prompt() -> String {
     format!(
-        "你是一名英语词典老师。{depth}\n只输出一份完整、连贯的 Markdown 讲解，不要输出 JSON、内部标记或旧式词形变化/发音提示/机械栏目。严格分为三部分，三部分都以各自贴合单词特点的动态 Markdown 三级标题（`### ...`）开头，并使用相同的标题与正文节奏。\n\n第一部分标题要简洁地概括这个词最核心的感觉。正文用 1 至 2 句自然、像真人老师讲课的中文，直接讲它底层的画面或本质，以及这个感觉如何串联常见用法和语境判断。词头卡片已展示按词性整理的简明释义，因此这里严禁重复词性缩写与释义清单，也不要用分号罗列词典条目。用 `==...==` 包住真正的核心含义短语，标记内只放含义本身，不要把“核心含义”等标签文字放进去。\n\n第二部分用一个动态标题说明这个词的本质、用法或近义辨析。{contrast_guidance}可补充 2 至 3 条简短对比或例句，每条英文都必须带自然中文翻译。\n\n第三部分用另一个动态标题说明常见固定搭配及其引申义。挑选 3 至 4 个高频、容易理解偏的搭配，说明其在真实语境中的意思和用法；可用逐条短列表，英文后必须紧跟中文翻译。\n\n标题要干脆利落，正文使用自然中文段落，避免开头出现词性串列或带分号的长句。不要增加考纲标签，不要输出词形表或独立发音栏目。所有英文短语和例句都附中文。"
-    )
-}
-
-fn dictionary_chinese_term_lookup_prompt(mode: &str) -> String {
-    format!(
-        "你是中译英词典。当前学习档位：{}。用户会输入一个中文单词或短语。请只输出合法 JSON，不要 Markdown 围栏或额外文字，结构如下：\n{{\n  \"word\": \"最核心、最常用的英文对应词或短语\",\n  \"shortDef\": \"简短中文核心义项\",\n  \"uk_phonetic\": \"单个英文词的英式音标；短语留空\",\n  \"us_phonetic\": \"单个英文词的美式音标；短语留空\",\n  \"definitions\": [{{\"pos\": \"n.\", \"meaning\": \"rice; cooked rice（煮熟的米饭）\"}}],\n  \"word_forms\": \"严格默认留空；不可数名词、短语和不常见变形必须留空\"\n}}\nword 必须是英文译文，不能填回中文释义。优先给出一个准确英文对应词或短语。definitions 用中文词性说明该中文词最自然的英文对应及必要的简短语义区别。只有常见、规则且确实适用于当前意义的可数名词或动词形式才可填词形，其他情况留空。短语的两个音标字段和词形字段都留空。不要编造多个词义或冷门变形。",
-        dictionary_difficulty_guidance(mode)
-    )
-}
-
-fn dictionary_chinese_term_explanation_prompt(mode: &str) -> String {
-    let depth = match mode {
-        "elementary" | "primary" => "小学模式。用简单词语和生活场景解释，避免语法术语。",
-        "middle" => "初中模式。说明常用语境、基础搭配和容易混淆的表达。",
-        "high" => "高中模式。突出高考常见考点、语境辨析和易错点。",
-        "university" => "大学模式。说明语义差别、正式程度及学术或书面语境。",
-        _ => "普通模式。简洁说明日常译法、语气和常用表达。",
-    };
-    format!(
-        "你是中译英词汇老师。用户输入是中文单词或短语，请围绕其最准确的核心英文对应词讲解。{}必须使用以下三段，不得只返回单个英文词或一句译文。第一段为总览，用 2 至 3 句说明核心译法，并比较口语/书面、英美或正式程度差异，只在真实存在差异时说明。第二段用三级标题 `### 核心用法与语境辨析`，用 2 至 4 条列表说明当前难度适合的用法；高中档突出高考考点和易错点。第三段用三级标题 `### 常见搭配和使用场合`，列出 3 至 5 个高频搭配，每项严格采用 `英文短语：中文释义` 格式。英文必须自然且与该中文含义匹配，不要重复词典式释义，不要加入无关词形变化。",
-        depth
+        "你是中译英词典。用户会输入一个中文单词或短语。请只输出合法 JSON，不要 Markdown 围栏或额外文字，结构如下：\n{{\n  \"word\": \"最核心、最常用的英文对应词或短语\",\n  \"shortDef\": \"简短中文核心义项\",\n  \"uk_phonetic\": \"单个英文词的英式音标；短语留空\",\n  \"us_phonetic\": \"单个英文词的美式音标；短语留空\",\n  \"definitions\": [{{\"pos\": \"n.\", \"meaning\": \"rice; cooked rice（煮熟的米饭）\"}}],\n  \"word_forms\": \"严格默认留空；不可数名词、短语和不常见变形必须留空\"\n}}\nword 必须是英文译文，不能填回中文释义。优先给出一个准确英文对应词或短语。definitions 用中文词性说明该中文词最自然的英文对应及必要的简短语义区别。只有常见、规则且确实适用于当前意义的可数名词或动词形式才可填词形，其他情况留空。短语的两个音标字段和词形字段都留空。不要编造多个词义或冷门变形。"
     )
 }
 
@@ -395,17 +340,9 @@ fn contains_chinese(text: &str) -> bool {
     )
 }
 
-fn english_expression_correction_prompt(mode: &str) -> String {
-    let learning_note = match mode {
-        "high" => "说明时可简短点明相关基础语法考点。",
-        "university" => "说明正式程度或英语用法差异时保持简短。",
-        "elementary" | "primary" => "说明使用简单中文，不使用复杂语法术语。",
-        "middle" => "说明时点明一项基础语法或常见用法即可。",
-        _ => "说明保持日常、简洁。",
-    };
+fn english_expression_correction_prompt() -> String {
     format!(
-        "你是英文表达校对助手。判断用户给出的英文句子或短语是否有明显语法、拼写、单复数、冠词或不自然的中式表达错误。若输入不是英文，或只是单个英文单词，返回 `{{\"has_error\":false}}`。只纠正明确错误，不要把正确、自然的表达改写成另一种风格。特别注意泛指可数名词的单复数，例如 `I like cat` 应改为 `I like cats.`。正确时只返回 JSON `{{\"has_error\":false}}`。有明显错误时只返回 JSON，格式为 `{{\"has_error\":true,\"problematic_text\":\"原句中出错的最短连续片段\",\"corrected\":\"完整且自然的正确英文句子\",\"reason\":\"用中文说明原因，1 至 2 句\"}}`。problematic_text 必须是用户原句中逐字出现的连续片段。不要翻译，不要 Markdown，不要添加 JSON 以外的内容。{}",
-        learning_note
+        "你是英文表达校对助手。判断用户给出的英文句子或短语是否有明显语法、拼写、单复数、冠词或不自然的中式表达错误。若输入不是英文，或只是单个英文单词，返回 `{{\"has_error\":false}}`。只纠正明确错误，不要把正确、自然的表达改写成另一种风格。特别注意泛指可数名词的单复数，例如 `I like cat` 应改为 `I like cats.`。正确时只返回 JSON `{{\"has_error\":false}}`。有明显错误时只返回 JSON，格式为 `{{\"has_error\":true,\"problematic_text\":\"原句中出错的最短连续片段\",\"corrected\":\"完整且自然的正确英文句子\",\"reason\":\"用中文说明原因，1 至 2 句\"}}`。problematic_text 必须是用户原句中逐字出现的连续片段。不要翻译，不要 Markdown，不要添加 JSON 以外的内容。说明保持简短，必要时点明相关语法。",
     )
 }
 
@@ -447,14 +384,13 @@ fn parse_expression_correction(original: &str, response: &str) -> Option<Express
     })
 }
 
-fn sentence_tool_prompt(tool: &str, mode: &str) -> Result<String, String> {
-    let level = dictionary_difficulty_guidance(mode);
+fn sentence_tool_prompt(tool: &str) -> Result<String, String> {
     match tool {
         "grammar" => Ok(format!(
-            "你是英语句法分析老师。{level}请分析用户给出的英文长句，只输出合法 JSON，禁止 Markdown 围栏。固定结构为 {{\"tool\":\"grammar\",\"markdown\":\"...\"}}。markdown 必须包含三个三级标题：`### 句子主干`、`### 修饰成分`、`### 直译与意译`。第一部分标出主语、谓语、宾语或表语并简译主干。第二部分用简洁列表说明从句、非谓语、插入语或同位语修饰谁、起什么作用。第三部分同时给出紧扣结构的直译与自然意译。高中档重点指出高考阅读常见句型、倒装、省略或非谓语考点。只分析句法，不重新翻译或改写整段。"
+            "你是英语句法分析老师。请分析用户给出的英文长句，只输出合法 JSON，禁止 Markdown 围栏。固定结构为 {{\"tool\":\"grammar\",\"markdown\":\"...\"}}。markdown 必须包含三个三级标题：`### 句子主干`、`### 修饰成分`、`### 直译与意译`。第一部分标出主语、谓语、宾语或表语并简译主干。第二部分用简洁列表说明从句、非谓语、插入语或同位语修饰谁、起什么作用。第三部分同时给出紧扣结构的直译与自然意译。遇到倒装、省略或非谓语结构时，简明说明它们在句中的作用。只分析句法，不重新翻译或改写整段。"
         )),
         "upgrade" => Ok(format!(
-            "你是中英文写作老师。{level}保留原句核心意思，不添加无关信息。只输出合法 JSON，禁止 Markdown 围栏，结构为 {{\"tool\":\"upgrade\",\"versions\":[{{\"label\":\"版本 A\",\"text\":\"...\",\"explanation\":\"...\"}},{{\"label\":\"版本 B\",\"text\":\"...\",\"explanation\":\"...\"}}]}}。必须且只能给两个升级版本。版本 A 是自然地道的进阶表达，适合高质量日常书面语或高考应用文。版本 B 稍显正式、凝练，适当使用准确的词汇替换或句式。每个 explanation 用一至两句中文点出改进之处。若输入为中文，两版 text 必须是英文；若输入为英文，两版 text 仍为英文。严禁只返回原句或单词。"
+            "你是中英文写作老师。保留原句核心意思，不添加无关信息。只输出合法 JSON，禁止 Markdown 围栏，结构为 {{\"tool\":\"upgrade\",\"versions\":[{{\"label\":\"版本 A\",\"text\":\"...\",\"explanation\":\"...\"}},{{\"label\":\"版本 B\",\"text\":\"...\",\"explanation\":\"...\"}}]}}。必须且只能给两个升级版本。版本 A 是自然地道的进阶表达，适合日常书面语。版本 B 稍显正式、凝练，适当使用准确的词汇替换或句式。每个 explanation 用一至两句中文点出改进之处。若输入为中文，两版 text 必须是英文；若输入为英文，两版 text 仍为英文。严禁只返回原句或单词。"
         )),
         _ => Err("未知的句子工具类型。".into()),
     }
@@ -517,21 +453,10 @@ fn dictionary_translation_target_language(direction: &str, source_text: &str) ->
     }
 }
 
-fn dictionary_chinese_translation_prompt(mode: &str, style: &str, user_prompt: &str) -> String {
-    let learning_note = match mode {
-        "elementary" | "primary" => {
-            "小学模式：译文后最多补充一句很简单的中文提示，帮助理解日常用法；"
-        }
-        "middle" => "初中模式：译文后最多补充一句中文提示，点出一个常见搭配或基础用法；",
-        "high" => "高中模式：译文后最多补充一句中文提示，必要时说明常见语境或易混表达；",
-        "university" => "大学模式：译文后最多补充一句中文提示，必要时说明语义细微差别或正式语体；",
-        _ => "普通模式：除非有助于消除歧义，否则不要追加说明；",
-    };
+fn dictionary_chinese_translation_prompt(style: &str, user_prompt: &str) -> String {
     format!(
-        "{}\n{}\n\n你是中译英翻译助手。用户输入可能是中文单词、中文短语或中文句子，目标语言严格锁定为英语。第一行必须直接给出准确、自然、常用的英文译文，确保英文译文是结果主体。中文单词或短语优先给出最合适的英文表达，确有帮助时可在第二行给一个简短替代表达；中文句子完整保留原意和语气。{}可在译文后追加至多一句简洁中文学习提示，不要为了填充内容强行补充。严禁输出音标、词性、复数、三单、过去式、过去分词、词源、固定词典栏目或 JSON 字段。不要输出标题、Markdown 代码块或源文本复述。\n\n{}",
-        dictionary_difficulty_guidance(mode),
+        "{}\n\n你是中译英翻译助手。用户输入可能是中文单词、中文短语或中文句子，目标语言严格锁定为英语。第一行必须直接给出准确、自然、常用的英文译文，确保英文译文是结果主体。中文单词或短语优先给出最合适的英文表达，确有帮助时可在第二行给一个简短替代表达；中文句子完整保留原意和语气。必要时可在译文后追加至多一句简洁中文学习提示，不要为了填充内容强行补充。严禁输出音标、词性、复数、三单、过去式、过去分词、词源、固定词典栏目或 JSON 字段。不要输出标题、Markdown 代码块或源文本复述。\n\n{}",
         dictionary_translation_style_guidance(style),
-        learning_note,
         user_prompt.trim(),
     )
 }
@@ -554,19 +479,51 @@ fn dictionary_translation_style_guidance(style: &str) -> &'static str {
 #[cfg(test)]
 mod dictionary_explanation_tests {
     use super::{
-        cached_translation, dictionary_cache_key, dictionary_chinese_term_explanation_prompt,
+        cache_word_key, cached_translation, dictionary_cache_key,
         dictionary_chinese_term_lookup_prompt, dictionary_chinese_translation_prompt,
-        dictionary_explanation_prompt, dictionary_translation_style_guidance,
-        dictionary_translation_target_language, english_expression_correction_prompt,
-        is_english_expression_candidate, parse_expression_correction, parse_sentence_tool_result,
-        selection_sentence_prompt, sentence_tool_prompt, translation_cache_key,
+        dictionary_translation_style_guidance, dictionary_translation_target_language,
+        english_expression_correction_prompt, is_english_expression_candidate,
+        parse_expression_correction, parse_sentence_tool_result, selection_sentence_prompt,
+        sentence_tool_prompt, translation_cache_key,
     };
     use crate::config::AppConfig;
+
+    #[test]
+    fn legacy_difficulty_is_ignored_and_the_high_cache_key_is_reused() {
+        let config: AppConfig = serde_json::from_value(serde_json::json!({
+            "dictionaryDifficulty": "elementary",
+            "targetLanguage": "中文（简体）"
+        }))
+        .unwrap();
+        assert!(serde_json::to_value(&config)
+            .unwrap()
+            .get("dictionaryDifficulty")
+            .is_none());
+        let legacy_key = dictionary_cache_key(&config, "Run", "中文（简体）", "high");
+        let root =
+            std::env::temp_dir().join(format!("minitrans-legacy-cache-{}", uuid::Uuid::new_v4()));
+        let cache = crate::dictionary::DictionaryState::new(root.clone());
+        cache
+            .save_explanation(&legacy_key, "Run", "历史讲解")
+            .unwrap();
+        let preview = super::preview_cache_words(vec![" run ".into()], 0, &config, &cache).unwrap();
+        assert_eq!((preview.cached, preview.pending), (1, 0));
+        assert_eq!(
+            cache
+                .cached_explanation(&cache_word_key(&config, "run"))
+                .unwrap()
+                .as_deref(),
+            Some("历史讲解")
+        );
+        drop(cache);
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn complete_explanation_cache_key_is_normalized_and_isolated_by_mode() {
         let config = AppConfig::default();
         let first = dictionary_cache_key(&config, " Run ", "中文（简体）", "high");
+        assert_eq!(first, cache_word_key(&config, "run"));
         assert_eq!(
             first,
             dictionary_cache_key(&config, "run", "中文（简体）", "high")
@@ -625,19 +582,16 @@ mod dictionary_explanation_tests {
     }
 
     #[test]
-    fn all_difficulty_prompts_use_the_same_three_part_framework_without_layer_markers() {
-        for mode in ["normal", "elementary", "middle", "high", "university"] {
-            let prompt = dictionary_explanation_prompt(mode);
-            assert!(prompt.contains("第一部分"));
-            assert!(prompt.contains("第二部分"));
-            assert!(prompt.contains("第三部分"));
-            assert!(prompt.contains("三部分都以各自贴合单词特点的动态 Markdown 三级标题"));
-            assert!(prompt.contains("词头卡片已展示按词性整理的简明释义"));
+    fn common_dictionary_prompt_covers_both_directions() {
+        for chinese in [false, true] {
+            let prompt = crate::dictionary::explanation_prompt(chinese);
+            for section in ["核心画面 / 一句话释义", "常见用法与搭配", "语境与近义辨析"]
+            {
+                assert!(prompt.contains(section));
+            }
+            assert!(prompt.contains("仅在容易混淆时"));
+            assert!(prompt.contains("2 至 4 个"));
             assert!(prompt.contains("==...=="));
-            assert!(!prompt.contains("多个常见词性用 `v.`"));
-            assert!(!prompt.contains("第一部分不写标题"));
-            assert!(!prompt.contains("[[BASE]]"));
-            assert!(!prompt.contains("[[MODE]]"));
         }
     }
 
@@ -667,27 +621,23 @@ mod dictionary_explanation_tests {
 
     #[test]
     fn chinese_translation_prompt_forces_plain_english_output() {
-        let prompt = dictionary_chinese_translation_prompt("high", "generic", "旧的通用提示");
+        let prompt = dictionary_chinese_translation_prompt("generic", "旧的通用提示");
         assert!(prompt.contains("中译英翻译助手"));
         assert!(prompt.contains("第一行必须直接给出准确、自然、常用的英文译文"));
-        assert!(prompt.contains("高中模式：译文后最多补充一句中文提示"));
+        assert!(prompt.contains("至多一句简洁中文学习提示"));
         assert!(prompt.contains("严禁输出音标、词性"));
     }
 
     #[test]
-    fn chinese_term_prompts_preserve_english_headword_and_three_part_explanation() {
-        let lookup = dictionary_chinese_term_lookup_prompt("high");
+    fn chinese_term_lookup_preserves_english_headword() {
+        let lookup = dictionary_chinese_term_lookup_prompt();
         assert!(lookup.contains("最核心、最常用的英文对应词或短语"));
         assert!(lookup.contains("不可数名词、短语和不常见变形必须留空"));
-        let explanation = dictionary_chinese_term_explanation_prompt("high");
-        assert!(explanation.contains("高中模式。突出高考常见考点、语境辨析和易错点。"));
-        assert!(explanation.contains("第一段为总览，用 2 至 3 句"));
-        assert!(explanation.contains("列出 3 至 5 个高频搭配"));
     }
 
     #[test]
     fn english_expression_correction_prompt_and_visibility_cases() {
-        let prompt = english_expression_correction_prompt("high");
+        let prompt = english_expression_correction_prompt();
         assert!(prompt.contains("I like cat` 应改为 `I like cats."));
         assert!(prompt.contains("1 至 2 句"));
         assert!(is_english_expression_candidate("I like cat"));
@@ -715,10 +665,10 @@ mod dictionary_explanation_tests {
 
     #[test]
     fn sentence_tool_prompts_and_results_are_type_specific() {
-        let grammar_prompt = sentence_tool_prompt("grammar", "high").unwrap();
+        let grammar_prompt = sentence_tool_prompt("grammar").unwrap();
         assert!(grammar_prompt.contains("### 句子主干"));
-        assert!(grammar_prompt.contains("非谓语考点"));
-        let upgrade_prompt = sentence_tool_prompt("upgrade", "normal").unwrap();
+        assert!(grammar_prompt.contains("非谓语结构"));
+        let upgrade_prompt = sentence_tool_prompt("upgrade").unwrap();
         assert!(upgrade_prompt.contains("必须且只能给两个升级版本"));
 
         let grammar = parse_sentence_tool_result(
@@ -861,7 +811,12 @@ fn normalize_cache_words(raw: &str) -> (Vec<String>, usize) {
 }
 
 fn cache_word_key(config: &config::AppConfig, word: &str) -> String {
-    dictionary_cache_key(config, word, &config.target_language, "high")
+    dictionary_cache_key(
+        config,
+        word,
+        &config.target_language,
+        dictionary::LEGACY_CACHE_MODE,
+    )
 }
 
 fn preview_cache_words(
@@ -1049,7 +1004,6 @@ fn start_cache_generation(
     }) {
         return Err("已有批量生成任务正在运行，请先暂停或停止。".into());
     }
-    config.dictionary_difficulty = "high".into();
     config.reasoning_enabled = false;
     let id = CACHE_GENERATION_ID.fetch_add(1, Ordering::Relaxed).max(1);
     let workers = usize::from(concurrency).min(words.len());
@@ -1164,7 +1118,7 @@ async fn generate_one_word_cache(
     cache_key: &str,
 ) -> Result<(), String> {
     let mut explain_config = config.clone();
-    explain_config.system_prompt = dictionary_explanation_prompt("high");
+    explain_config.system_prompt = dictionary::explanation_prompt(false);
     for attempt in 0..=2 {
         if task.stopped.load(Ordering::Acquire) {
             return Err("批量任务已停止".into());
@@ -1638,9 +1592,7 @@ async fn dictionary_explain_inner(
             "AI 词典讲解需要大模型 API，请切换到 OpenAI 兼容、Claude 或 Gemini 服务。".into(),
         );
     }
-    let direction = config.target_language.as_str();
-    let mode = config.dictionary_difficulty.as_str();
-    let cache_key = dictionary_cache_key(&config, &query, direction, mode);
+    let cache_key = cache_word_key(&config, &query);
     let cached = if refresh {
         None
     } else {
@@ -1659,11 +1611,7 @@ async fn dictionary_explain_inner(
 
     let cancelled = translation.0.begin(request_id);
     let mut explain_config = config.clone();
-    explain_config.system_prompt = if contains_chinese(&query) {
-        dictionary_chinese_term_explanation_prompt(mode)
-    } else {
-        dictionary_explanation_prompt(mode)
-    };
+    explain_config.system_prompt = dictionary::explanation_prompt(contains_chinese(&query));
     let result = request_dictionary_explanation(
         &app,
         &explain_config,
@@ -1713,13 +1661,9 @@ async fn dictionary_lookup(
         .map(|(_, source)| source)
         .unwrap_or(query.as_str());
     config.system_prompt = if contains_chinese(source_text) {
-        dictionary_chinese_term_lookup_prompt(&config.dictionary_difficulty)
+        dictionary_chinese_term_lookup_prompt()
     } else {
-        format!(
-            "{}\n\n{}",
-            dictionary_lookup_mode_guidance(&config.dictionary_difficulty),
-            DICTIONARY_LOOKUP_SCHEMA
-        )
+        DICTIONARY_LOOKUP_SCHEMA.into()
     };
     let lookup_future = translator::translate(&app, &config, query, request_id);
     let cancellation_future = wait_for_cancellation(cancelled);
@@ -1750,15 +1694,10 @@ async fn translate_dictionary_text(
         |character| matches!(character as u32, 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF),
     );
     config.system_prompt = if source_has_chinese {
-        dictionary_chinese_translation_prompt(
-            &config.dictionary_difficulty,
-            &style,
-            &config.system_prompt,
-        )
+        dictionary_chinese_translation_prompt(&style, &config.system_prompt)
     } else {
         format!(
-            "{}\n{}\n目标语言严格锁定为：{}。请先完成准确翻译，并严格只输出目标语言译文；不要用源语言改写、润色或复述原文。只调整译文语气，不要改变目标语言。\n\n{}",
-            dictionary_difficulty_guidance(&config.dictionary_difficulty),
+            "{}\n目标语言严格锁定为：{}。请先完成准确翻译，并严格只输出目标语言译文；不要用源语言改写、润色或复述原文。只调整译文语气，不要改变目标语言。\n\n{}",
             dictionary_translation_style_guidance(&style),
             config.target_language,
             config.system_prompt,
@@ -1805,7 +1744,7 @@ async fn check_english_expression(
     let cancelled = correction_state.0.begin(request_id);
     let mut config = state.get();
     config.target_language = "中文（简体）".into();
-    config.system_prompt = english_expression_correction_prompt(&config.dictionary_difficulty);
+    config.system_prompt = english_expression_correction_prompt();
     let correction = translator::translate_to(
         &app,
         &config,
@@ -1861,9 +1800,9 @@ async fn run_sentence_tool(
             "句子快捷工具需要大模型 API，请切换到 OpenAI 兼容、Claude 或 Gemini 服务。".into(),
         );
     }
-    let prompt = sentence_tool_prompt(&tool, &config.dictionary_difficulty)?;
+    let prompt = sentence_tool_prompt(&tool)?;
     let cache_query = format!("sentence-tool:{tool}:{}", text.trim());
-    let cache_mode = format!("{}:{tool}", config.dictionary_difficulty);
+    let cache_mode = format!("{}:{tool}", dictionary::LEGACY_CACHE_MODE);
     let cache_key = dictionary_cache_key(&config, &cache_query, "句子快捷工具", &cache_mode);
     if let Some(cached) = dictionary.cached_explanation(&cache_key)? {
         if let Ok(result) = parse_sentence_tool_result(&tool, &cached) {

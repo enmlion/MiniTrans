@@ -4,7 +4,6 @@ export type LoadingStyle = 'decode' | 'glide' | 'shimmer' | 'dots';
 export type TextRevealStyle = 'blur' | 'scramble' | 'wipe' | 'slide' | 'pop';
 export type ReadingFontFamily = 'harmony' | 'system' | 'yahei' | 'pingfang' | 'serif' | 'mono';
 export type DictionaryAiMode = 'auto' | 'manual';
-export type DictionaryDifficulty = 'normal' | 'elementary' | 'middle' | 'high' | 'university';
 export type ReadingEngine = 'system' | 'tts-api';
 export type PronunciationAccent = 'uk' | 'us';
 export type PronunciationRate = 0.5 | 1 | 1.5;
@@ -44,7 +43,6 @@ export interface TranslationConfig {
   fontFamily: ReadingFontFamily;
   fontSize: 14 | 15 | 16 | 18 | 20;
   dictionaryAiMode: DictionaryAiMode;
-  dictionaryDifficulty: DictionaryDifficulty;
   reasoningEnabled: boolean;
   apiMode: ApiMode;
   apiHost: string;
@@ -91,7 +89,6 @@ export const DEFAULT_CONFIG: TranslationConfig = {
   fontFamily: 'harmony',
   fontSize: 16,
   dictionaryAiMode: 'auto',
-  dictionaryDifficulty: 'high',
   reasoningEnabled: false,
   apiMode: 'openai-chat',
   apiHost: API_PRESETS['openai-chat'].host,

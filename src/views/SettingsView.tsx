@@ -3,7 +3,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { open, save } from '@tauri-apps/plugin-dialog';
 import { BookOpen, Check, Database, Download, Eye, EyeOff, Languages, MessageSquareText, PanelLeftClose, PanelLeftOpen, Play, RotateCcw, Settings2, SlidersHorizontal, Sparkles, Square, X } from 'lucide-react';
-import { API_PRESETS, DEFAULT_SYSTEM_PROMPT, LANGUAGE_OPTIONS, type ApiMode, type DictionaryAiMode, type DictionaryDifficulty, type MotionLevel, type TranslationConfig } from '../types';
+import { API_PRESETS, DEFAULT_SYSTEM_PROMPT, LANGUAGE_OPTIONS, type ApiMode, type DictionaryAiMode, type MotionLevel, type TranslationConfig } from '../types';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
@@ -16,7 +16,6 @@ import ReadAloudButton from '@/components/ReadAloudButton';
 
 interface SettingsViewProps {
   config: TranslationConfig;
-  savedDictionaryDifficulty: TranslationConfig['dictionaryDifficulty'];
   onResetDraft: () => void;
   onChange: (config: TranslationConfig) => void;
   onSave: () => void;
@@ -66,7 +65,7 @@ function formatCacheBytes(bytes: number) {
   return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 }
 
-export default function SettingsView({ config, savedDictionaryDifficulty, onResetDraft, onChange, onSave, saved, notice, ready, models, onModelsChange, fetchingModels, onFetchModels }: SettingsViewProps) {
+export default function SettingsView({ config, onResetDraft, onChange, onSave, saved, notice, ready, models, onModelsChange, fetchingModels, onFetchModels }: SettingsViewProps) {
   const [category, setCategory] = useState<SettingsCategory>('dictionary');
   const [sidebarExpanded, setSidebarExpanded] = useState(readSidebarExpanded);
   const [apiKeyVisible, setApiKeyVisible] = useState(false);
@@ -257,7 +256,7 @@ export default function SettingsView({ config, savedDictionaryDifficulty, onRese
 
     <section className="settings-workspace">
       <div className="settings-body mac-settings-body settings-content-scroll">
-        <div className={`dictionary-panel ${category === 'dictionary' ? 'active' : 'inactive'}`} aria-hidden={category !== 'dictionary'}><DictionaryTranslation aiMode={config.dictionaryAiMode} difficulty={savedDictionaryDifficulty} motionLevel={config.motionLevel} loadingStyle={config.loadingStyle} textRevealStyle={config.textRevealStyle} model={config.model} readingSettings={config} onToggleSidebar={toggleSidebar} sidebarCollapsed={!sidebarExpanded} isActive={category === 'dictionary'} /></div>
+        <div className={`dictionary-panel ${category === 'dictionary' ? 'active' : 'inactive'}`} aria-hidden={category !== 'dictionary'}><DictionaryTranslation aiMode={config.dictionaryAiMode} motionLevel={config.motionLevel} loadingStyle={config.loadingStyle} textRevealStyle={config.textRevealStyle} model={config.model} readingSettings={config} onToggleSidebar={toggleSidebar} sidebarCollapsed={!sidebarExpanded} isActive={category === 'dictionary'} /></div>
 
         <div key={category} className={`settings-category-stage ${category === 'dictionary' ? 'settings-category-stage-hidden' : ''}`}>
         {category !== 'dictionary' && <div className="settings-heading mac-settings-heading settings-category-heading">{!sidebarExpanded && <button type="button" className="sidebar-toggle-button sidebar-toggle-floating" aria-label="展开侧边栏" title="展开侧边栏" onClick={toggleSidebar}><PanelLeftOpen size={18} /></button>}<div className="settings-icon"><activeCategory.icon size={19} /></div><div><h1>{activeCategory.label}</h1><p>{category === 'service' ? '选择翻译接口并配置连接信息' : category === 'prompt' ? '自定义翻译与词典回复方式' : category === 'general' ? '调整划词翻译的常规行为' : category === 'appearance' ? '选择界面动效及译文出现方式' : '管理本机 AI 缓存与批量词条讲解'}</p></div></div>}
@@ -309,7 +308,6 @@ export default function SettingsView({ config, savedDictionaryDifficulty, onRese
           <Separator className="mx-4 !w-[calc(100%-2rem)]" />
           <div className="preference-row mac-preference-row"><label htmlFor="target-language">默认目标语言</label><Select id="target-language" containerClassName="settings-select-wrap target-language-select-wrap" className="target-language-select" value={config.targetLanguage} onChange={(event) => update('targetLanguage', event.target.value)}>{LANGUAGE_OPTIONS.filter((item) => item.value !== 'auto').map((item) => <option key={item.value} value={item.label}>{item.label}</option>)}</Select></div>
           <div className="preference-row mac-preference-row dictionary-ai-mode-row"><div><strong>AI 词典讲解</strong><small>本地词条命中后的讲解方式</small></div><div className="motion-segmented" role="group" aria-label="AI 词典讲解方式">{([{ value: 'auto', label: '自动讲解' }, { value: 'manual', label: '手动触发' }] as const).map((option) => <button key={option.value} type="button" aria-pressed={config.dictionaryAiMode === option.value} className={config.dictionaryAiMode === option.value ? 'selected' : ''} onClick={() => update('dictionaryAiMode', option.value as DictionaryAiMode)}>{option.label}</button>)}</div></div>
-          <div className="preference-row mac-preference-row dictionary-difficulty-row"><div><strong>词典讲解模式</strong><small>调整词典讲解与翻译的难度侧重</small></div><Select id="dictionary-difficulty" containerClassName="settings-select-wrap dictionary-difficulty-select-wrap" value={config.dictionaryDifficulty} onChange={(event) => update('dictionaryDifficulty', event.target.value as DictionaryDifficulty)}><option value="normal">普通模式</option><option value="elementary">小学</option><option value="middle">初中</option><option value="high">高中</option><option value="university">大学</option></Select></div>
           </CardContent></Card>
           <section className="local-dictionary-card settings-category-card local-dictionary-settings-card" aria-label="本地词库管理">
             <div className="local-dictionary-heading"><div className="local-dictionary-icon"><Database size={17} /></div><div><strong>本地词库（ECDICT）</strong><small>{dictionaryStatus?.available ? '本地查询已启用' : dictionaryStatus?.message ?? '正在检查词库状态…'}</small></div><span className={`local-dictionary-badge ${dictionaryStatus?.available ? 'ready' : ''}`}>{dictionaryStatus?.available ? '已导入' : dictionaryInitializing ? '初始化中' : '未导入'}</span></div>
@@ -337,7 +335,7 @@ export default function SettingsView({ config, savedDictionaryDifficulty, onRese
           </CardContent></Card>
 
           <Card className="settings-section mac-settings-card shadcn-settings-card cache-management-card" aria-label="批量预生成词典讲解"><CardHeader>批量预生成缓存</CardHeader><CardContent>
-            <p className="cache-management-description">选择 UTF-8、逗号或换行分隔的 .txt 词表，或从只读 ECDICT 提取带 gk 标签的词。使用当前 AI 服务按高中难度生成并复用现有缓存 key。</p>
+            <p className="cache-management-description">选择 UTF-8、逗号或换行分隔的 .txt 词表，或从只读 ECDICT 提取带 gk 标签的词。使用当前 AI 服务按通用词典模式生成，并复用统一缓存 key。</p>
             <div className="cache-management-actions cache-generation-actions"><div className="cache-source-actions"><Button type="button" variant="secondary" disabled={cacheBusy || cacheGeneration?.state === 'running'} onClick={() => void chooseWordList()}>选择 .txt 词表</Button><Button type="button" variant="secondary" disabled={cacheBusy || cacheGeneration?.state === 'running'} onClick={() => void chooseGkList()}>从 ECDICT 载入高考词</Button></div><label className="cache-concurrency-label">并发<select value={wordConcurrency} onChange={(event) => setWordConcurrency(Number(event.target.value))}>{[1, 2, 3, 4, 5].map((value) => <option key={value} value={value}>{value}</option>)}</select></label></div>
             {wordPreview && <div className="cache-word-preview"><strong>已识别 {wordPreview.words.length} 个词</strong><span>跳过 {wordPreview.duplicates} 个重复项，其中 {wordPreview.cached} 个已命中缓存，待生成 {wordPreview.pending} 个</span><small>预览：{wordPreview.words.slice(0, 10).join('、') || '无'}</small><div className="cache-management-actions cache-preview-actions"><Button type="button" disabled={!wordPreview.pending || cacheBusy || cacheGeneration?.state === 'running'} onClick={() => void startCacheGeneration()}><Play size={14} />开始生成</Button><Button type="button" variant="secondary" className="cache-refresh-button" disabled={cacheBusy || ['running', 'paused', 'stopping'].includes(cacheGeneration?.state ?? '')} onClick={clearWordPreview}>清空</Button></div></div>}
             {cacheGeneration && <div className="cache-generation-progress" role="status"><div className="cache-generation-summary"><strong>{cacheGeneration.state === 'running' ? '正在生成' : cacheGeneration.state === 'paused' ? '已暂停' : cacheGeneration.state === 'stopping' ? '正在停止' : cacheGeneration.state === 'stopped' ? '已停止' : '任务完成'}</strong><span>{cacheGeneration.total} 总数 / {cacheGeneration.completed} 已完成 / {cacheGeneration.skippedCached} 跳过（已缓存） / {cacheGeneration.failedWords.length} 失败</span></div><div className="cache-generation-track"><span style={{ width: `${cacheGeneration.total ? Math.min(100, cacheGeneration.completed / cacheGeneration.total * 100) : 0}%` }} /></div><small>当前：{cacheGeneration.currentWords.join('、') || '—'}</small>{cacheGeneration.failedWords.length > 0 && <small className="cache-generation-failures">失败词条：{cacheGeneration.failedWords.slice(0, 30).join('、')}{cacheGeneration.failedWords.length > 30 ? '…' : ''}</small>}<div className="cache-management-actions">{cacheGeneration.state === 'running' && <Button type="button" variant="secondary" onClick={() => void controlCacheGeneration('pause')}>暂停</Button>}{cacheGeneration.state === 'paused' && <Button type="button" variant="secondary" onClick={() => void controlCacheGeneration('resume')}>继续</Button>}{['running', 'paused'].includes(cacheGeneration.state) && <Button type="button" variant="ghost" onClick={() => void controlCacheGeneration('stop')}><Square size={13} />停止</Button>}{cacheGeneration.failedWords.length > 0 && ['completed', 'stopped'].includes(cacheGeneration.state) && <Button type="button" variant="secondary" onClick={() => void startCacheGeneration(cacheGeneration.failedWords)}>重试失败项</Button>}</div></div>}

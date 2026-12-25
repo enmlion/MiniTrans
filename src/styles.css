@@ -746,7 +746,6 @@ html[data-view="settings"] .model-picker .model-fetch {
   white-space: nowrap !important;
   padding-inline: 12px !important;
 }
-.dictionary-difficulty-row .settings-select-wrap { justify-self: end; }
 html[data-view="settings"] .api-key-separator {
   display: block !important;
   width: calc(100% - 32px) !important;

@@ -11,9 +11,9 @@ import ReadAloudButton from './components/ReadAloudButton';
 import { Button } from './components/ui/button';
 import { Card, CardContent, CardHeader } from './components/ui/card';
 import { Separator } from './components/ui/separator';
-import { DEFAULT_CONFIG, LANGUAGE_OPTIONS, splitLegacyEndpoint, WINDOW_LABELS, type ApiMode, type ApiProfile, type DictionaryAiMode, type DictionaryDifficulty, type LoadingStyle, type MotionLevel, type PronunciationAccent, type PronunciationRate, type ReadingEngine, type ReadingFontFamily, type TextRevealStyle, type ViewName } from './types';
+import { DEFAULT_CONFIG, LANGUAGE_OPTIONS, splitLegacyEndpoint, WINDOW_LABELS, type ApiMode, type ApiProfile, type DictionaryAiMode, type LoadingStyle, type MotionLevel, type PronunciationAccent, type PronunciationRate, type ReadingEngine, type ReadingFontFamily, type TextRevealStyle, type ViewName } from './types';
 
-type NativeConfig = { apiUrl?: string; apiMode: ApiMode; apiHost: string; apiPath: string; apiKey: string; youdaoAppKey: string; youdaoSecret: string; model: string; targetLanguage: string; enabled: boolean; apiProfiles: Partial<Record<ApiMode, ApiProfile>>; systemPrompt?: string; motionLevel?: MotionLevel; loadingStyle?: LoadingStyle; textRevealStyle?: TextRevealStyle; fontFamily?: ReadingFontFamily; fontSize?: 14 | 15 | 16 | 18 | 20; dictionaryAiMode?: DictionaryAiMode; dictionaryDifficulty?: DictionaryDifficulty; readingEngine?: ReadingEngine; ttsBaseUrl?: string; ttsApiKey?: string; ttsModel?: string; ttsVoice?: string; ttsVoiceUs?: string; ttsVoiceUk?: string; ttsAccent?: PronunciationAccent; ttsRate?: PronunciationRate; ttsAutoPronounce?: boolean; ttsHoverPronounce?: boolean };
+type NativeConfig = { apiUrl?: string; apiMode: ApiMode; apiHost: string; apiPath: string; apiKey: string; youdaoAppKey: string; youdaoSecret: string; model: string; targetLanguage: string; enabled: boolean; apiProfiles: Partial<Record<ApiMode, ApiProfile>>; systemPrompt?: string; motionLevel?: MotionLevel; loadingStyle?: LoadingStyle; textRevealStyle?: TextRevealStyle; fontFamily?: ReadingFontFamily; fontSize?: 14 | 15 | 16 | 18 | 20; dictionaryAiMode?: DictionaryAiMode; readingEngine?: ReadingEngine; ttsBaseUrl?: string; ttsApiKey?: string; ttsModel?: string; ttsVoice?: string; ttsVoiceUs?: string; ttsVoiceUk?: string; ttsAccent?: PronunciationAccent; ttsRate?: PronunciationRate; ttsAutoPronounce?: boolean; ttsHoverPronounce?: boolean };
 type TranslationResponse = { text: string; cached: boolean };
 
 const READING_FONT_STACKS: Record<ReadingFontFamily, string> = {
@@ -60,6 +60,27 @@ function App() {
   document.documentElement.dataset.view = view;
   const [activeMotion, setActiveMotion] = useState<MotionLevel>('medium');
   const [activeTextRevealStyle, setActiveTextRevealStyle] = useState<TextRevealStyle>('blur');
+  useEffect(() => {
+    const textInputTypes = new Set(['text', 'search', 'email', 'password', 'tel', 'url', 'number']);
+    const handleContextMenu = (event: MouseEvent) => {
+      const target = event.target;
+      if (target instanceof Element) {
+        const control = target.closest('input, textarea, [contenteditable]');
+        if (control instanceof HTMLInputElement) {
+          if (textInputTypes.has(control.type) && !control.matches(':disabled')) return;
+        } else if (control instanceof HTMLTextAreaElement) {
+          if (!control.matches(':disabled')) return;
+        } else if (control instanceof HTMLElement && control.isContentEditable &&
+            !control.hasAttribute('disabled') && control.getAttribute('aria-disabled') !== 'true') {
+          return;
+        }
+      }
+      event.preventDefault();
+    };
+    document.addEventListener('contextmenu', handleContextMenu);
+    return () => document.removeEventListener('contextmenu', handleContextMenu);
+  }, []);
+
   useEffect(() => {
     let disposed = false;
     const apply = (level: MotionLevel) => { document.documentElement.dataset.motion = level; setActiveMotion(level); };
@@ -208,8 +229,7 @@ function App() {
       void invoke<NativeConfig>('get_config').then((value) => {
         if (disposed) return;
         const address = value.apiHost ? { apiHost: value.apiHost, apiPath: value.apiPath } : splitLegacyEndpoint(value.apiUrl ?? '');
-        const savedDifficulty = value.dictionaryDifficulty ?? 'high';
-        const loadedConfig = { ...DEFAULT_CONFIG, ...address, apiMode: value.apiMode, apiKey: value.apiKey, youdaoAppKey: value.youdaoAppKey, youdaoSecret: value.youdaoSecret, model: value.model, targetLanguage: value.targetLanguage, showSelectionToolbar: value.enabled, apiProfiles: value.apiProfiles ?? {}, systemPrompt: value.systemPrompt || DEFAULT_CONFIG.systemPrompt, motionLevel: value.motionLevel ?? 'medium', loadingStyle: value.loadingStyle ?? 'decode', textRevealStyle: value.textRevealStyle ?? 'blur', fontFamily: value.fontFamily ?? 'harmony', fontSize: value.fontSize ?? 16, dictionaryAiMode: value.dictionaryAiMode ?? 'auto', dictionaryDifficulty: savedDifficulty, readingEngine: value.readingEngine ?? 'system', ttsBaseUrl: value.ttsBaseUrl ?? DEFAULT_CONFIG.ttsBaseUrl, ttsApiKey: value.ttsApiKey ?? '', ttsModel: value.ttsModel ?? 'tts-1', ttsVoiceUs: value.ttsVoiceUs ?? (value.ttsVoice && value.ttsVoice !== 'alloy' ? value.ttsVoice : DEFAULT_CONFIG.ttsVoiceUs), ttsVoiceUk: value.ttsVoiceUk ?? '', ttsAccent: value.ttsAccent ?? 'us', ttsRate: value.ttsRate ?? 1, ttsAutoPronounce: value.ttsAutoPronounce ?? false, ttsHoverPronounce: value.ttsHoverPronounce ?? false };
+        const loadedConfig = { ...DEFAULT_CONFIG, ...address, apiMode: value.apiMode, apiKey: value.apiKey, youdaoAppKey: value.youdaoAppKey, youdaoSecret: value.youdaoSecret, model: value.model, targetLanguage: value.targetLanguage, showSelectionToolbar: value.enabled, apiProfiles: value.apiProfiles ?? {}, systemPrompt: value.systemPrompt || DEFAULT_CONFIG.systemPrompt, motionLevel: value.motionLevel ?? 'medium', loadingStyle: value.loadingStyle ?? 'decode', textRevealStyle: value.textRevealStyle ?? 'blur', fontFamily: value.fontFamily ?? 'harmony', fontSize: value.fontSize ?? 16, dictionaryAiMode: value.dictionaryAiMode ?? 'auto', readingEngine: value.readingEngine ?? 'system', ttsBaseUrl: value.ttsBaseUrl ?? DEFAULT_CONFIG.ttsBaseUrl, ttsApiKey: value.ttsApiKey ?? '', ttsModel: value.ttsModel ?? 'tts-1', ttsVoiceUs: value.ttsVoiceUs ?? (value.ttsVoice && value.ttsVoice !== 'alloy' ? value.ttsVoice : DEFAULT_CONFIG.ttsVoiceUs), ttsVoiceUk: value.ttsVoiceUk ?? '', ttsAccent: value.ttsAccent ?? 'us', ttsRate: value.ttsRate ?? 1, ttsAutoPronounce: value.ttsAutoPronounce ?? false, ttsHoverPronounce: value.ttsHoverPronounce ?? false };
         setConfig(loadedConfig);
         setSavedConfig(loadedConfig);
         setActiveMotion(value.motionLevel ?? 'medium');
@@ -301,7 +321,7 @@ function App() {
   async function saveConfig() {
     setNotice('');
     setSaved(false);
-    const nativeConfig: NativeConfig = { apiMode: config.apiMode, apiHost: config.apiHost.trim(), apiPath: config.apiPath.trim(), apiKey: config.apiKey.trim(), youdaoAppKey: config.youdaoAppKey.trim(), youdaoSecret: config.youdaoSecret.trim(), model: config.model.trim(), targetLanguage: config.targetLanguage, enabled: config.showSelectionToolbar, apiProfiles: config.apiProfiles, systemPrompt: config.systemPrompt, motionLevel: config.motionLevel, loadingStyle: config.loadingStyle, textRevealStyle: config.textRevealStyle, fontFamily: config.fontFamily, fontSize: config.fontSize, dictionaryAiMode: config.dictionaryAiMode, dictionaryDifficulty: config.dictionaryDifficulty, readingEngine: config.readingEngine, ttsBaseUrl: config.ttsBaseUrl.trim(), ttsApiKey: config.ttsApiKey.trim(), ttsModel: config.ttsModel.trim(), ttsVoice: config.ttsVoiceUs.trim(), ttsVoiceUs: config.ttsVoiceUs.trim(), ttsVoiceUk: config.ttsVoiceUk.trim(), ttsAccent: config.ttsAccent, ttsRate: config.ttsRate, ttsAutoPronounce: config.ttsAutoPronounce, ttsHoverPronounce: config.ttsHoverPronounce };
+    const nativeConfig: NativeConfig = { apiMode: config.apiMode, apiHost: config.apiHost.trim(), apiPath: config.apiPath.trim(), apiKey: config.apiKey.trim(), youdaoAppKey: config.youdaoAppKey.trim(), youdaoSecret: config.youdaoSecret.trim(), model: config.model.trim(), targetLanguage: config.targetLanguage, enabled: config.showSelectionToolbar, apiProfiles: config.apiProfiles, systemPrompt: config.systemPrompt, motionLevel: config.motionLevel, loadingStyle: config.loadingStyle, textRevealStyle: config.textRevealStyle, fontFamily: config.fontFamily, fontSize: config.fontSize, dictionaryAiMode: config.dictionaryAiMode, readingEngine: config.readingEngine, ttsBaseUrl: config.ttsBaseUrl.trim(), ttsApiKey: config.ttsApiKey.trim(), ttsModel: config.ttsModel.trim(), ttsVoice: config.ttsVoiceUs.trim(), ttsVoiceUs: config.ttsVoiceUs.trim(), ttsVoiceUk: config.ttsVoiceUk.trim(), ttsAccent: config.ttsAccent, ttsRate: config.ttsRate, ttsAutoPronounce: config.ttsAutoPronounce, ttsHoverPronounce: config.ttsHoverPronounce };
     try {
       await invoke('save_config', { config: nativeConfig });
        setSavedConfig(config);
@@ -353,7 +373,7 @@ function App() {
   }
 
   if (view === 'toolbar') return <ToolbarView onTranslate={() => { void invoke('show_translation_window').catch((error) => console.error('打开划词翻译卡片失败', error)); }} onExpand={() => { void invoke('show_dictionary_with_selection').catch((error) => console.error('在主窗口展开划词结果失败', error)); }} />;
-  if (view === 'settings') return <SettingsView config={config} savedDictionaryDifficulty={savedConfig.dictionaryDifficulty} onResetDraft={() => {
+  if (view === 'settings') return <SettingsView config={config} onResetDraft={() => {
     setConfig(savedConfig);
     setModels(savedConfig.apiProfiles[savedConfig.apiMode]?.models ?? []);
     setSaved(false);

@@ -11,6 +11,20 @@ use std::{
 const DICTIONARY_FILE: &str = "ecdict.db";
 const CACHE_FILE: &str = "minitrans-cache.sqlite";
 
+// Keep the existing cache namespace so previously generated entries still match.
+pub(crate) const LEGACY_CACHE_MODE: &str = "high";
+
+pub(crate) fn explanation_prompt(chinese_source: bool) -> String {
+    let subject = if chinese_source {
+        "输入是中文单词或短语。先点明最自然的英文对应词，再围绕该英文表达讲解。"
+    } else {
+        "围绕用户输入的英文词条或短语讲解。"
+    };
+    format!(
+        "你是一名英语词典编辑。{subject}用清晰、自然、易懂的中文写成 Markdown。不要输出 JSON、内部标记、年级或考试标签。按以下顺序输出：\n\n### 核心画面 / 一句话释义\n用一句直白中文说清核心意思和母语者想到的典型画面。用 `==...==` 标出核心含义。\n\n### 常见用法与搭配\n列出 2 至 4 个常用、地道的搭配或句型，各配 1 个简短自然的英文例句。英文搭配和例句都附中文。\n\n### 语境与近义辨析\n仅在容易混淆时输出这一节。简短对比常见近义表达或不同使用场合。没有必要时省略，不凑字数。"
+    )
+}
+
 struct Connections {
     ecdict: Option<Connection>,
     cache: Option<Connection>,

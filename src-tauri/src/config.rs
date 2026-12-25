@@ -41,8 +41,6 @@ pub struct AppConfig {
     pub font_size: u16,
     #[serde(default = "default_dictionary_ai_mode")]
     pub dictionary_ai_mode: String,
-    #[serde(default = "default_dictionary_difficulty")]
-    pub dictionary_difficulty: String,
     #[serde(default)]
     pub reasoning_enabled: bool,
     #[serde(default = "default_reading_engine")]
@@ -133,10 +131,6 @@ pub fn default_dictionary_ai_mode() -> String {
     "auto".into()
 }
 
-pub fn default_dictionary_difficulty() -> String {
-    "high".into()
-}
-
 pub fn default_motion_level() -> String {
     "medium".into()
 }
@@ -199,7 +193,6 @@ impl Default for AppConfig {
             font_family: default_font_family(),
             font_size: default_font_size(),
             dictionary_ai_mode: default_dictionary_ai_mode(),
-            dictionary_difficulty: default_dictionary_difficulty(),
             reasoning_enabled: false,
             reading_engine: default_reading_engine(),
             tts_base_url: default_tts_base_url(),
@@ -377,12 +370,6 @@ impl ConfigState {
         }
         if !matches!(config.dictionary_ai_mode.as_str(), "auto" | "manual") {
             return Err(invalid("词典 AI 讲解模式无效。".to_string()));
-        }
-        if !matches!(
-            config.dictionary_difficulty.as_str(),
-            "normal" | "elementary" | "primary" | "middle" | "high" | "university"
-        ) {
-            return Err(invalid("词典讲解模式无效。".to_string()));
         }
         if !matches!(config.reading_engine.as_str(), "system" | "tts-api") {
             return Err(invalid("朗读引擎选项无效。".to_string()));
