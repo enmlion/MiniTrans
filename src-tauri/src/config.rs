@@ -43,6 +43,8 @@ pub struct AppConfig {
     pub dictionary_ai_mode: String,
     #[serde(default)]
     pub reasoning_enabled: bool,
+    #[serde(default)]
+    pub custom_cache_dir: Option<String>,
     #[serde(default = "default_reading_engine")]
     pub reading_engine: String,
     #[serde(default = "default_tts_base_url")]
@@ -194,6 +196,7 @@ impl Default for AppConfig {
             font_size: default_font_size(),
             dictionary_ai_mode: default_dictionary_ai_mode(),
             reasoning_enabled: false,
+            custom_cache_dir: None,
             reading_engine: default_reading_engine(),
             tts_base_url: default_tts_base_url(),
             tts_api_key: String::new(),

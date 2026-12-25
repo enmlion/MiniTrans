@@ -1,3 +1,4 @@
+mod cache_storage;
 mod config;
 mod dictionary;
 mod selection;
@@ -271,6 +272,74 @@ fn get_reading_engine(state: State<'_, config::ConfigState>) -> String {
 #[tauri::command]
 fn save_config(config: AppConfig, state: State<'_, config::ConfigState>) -> Result<(), String> {
     state.save(config).map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn cache_storage_info(
+    app: tauri::AppHandle,
+    config_state: State<'_, config::ConfigState>,
+) -> cache_storage::CacheStorageInfo {
+    let paths = cache_storage::resolve_cache_paths(&app, &config_state.get());
+    cache_storage::CacheStorageInfo::from(&paths)
+}
+
+#[tauri::command]
+fn set_cache_directory(
+    app: tauri::AppHandle,
+    custom_cache_dir: Option<String>,
+    config_state: State<'_, config::ConfigState>,
+    dictionary: State<'_, dictionary::DictionaryState>,
+) -> Result<cache_storage::CacheStorageInfo, String> {
+    let custom_cache_dir = custom_cache_dir
+        .map(|path| path.trim().to_string())
+        .filter(|path| !path.is_empty());
+    if let Some(path) = custom_cache_dir.as_deref() {
+        cache_storage::validate_cache_root(std::path::Path::new(path))?;
+    }
+    let old_config = config_state.get();
+    let old_paths = cache_storage::resolve_cache_paths(&app, &old_config);
+    let mut new_config = old_config.clone();
+    new_config.custom_cache_dir = custom_cache_dir;
+    let new_paths = cache_storage::resolve_cache_paths(&app, &new_config);
+    if new_config.custom_cache_dir.is_some()
+        && new_paths.source != cache_storage::CacheLocationSource::Custom
+    {
+        return Err("所选自定义目录不可写，缓存位置未更改。".into());
+    }
+    if old_paths.tts_dir.is_dir() && old_paths.tts_dir != new_paths.tts_dir {
+        cache_storage::copy_directory_atomic(&old_paths.tts_dir, &new_paths.tts_dir)?;
+    }
+
+    dictionary.relocate(new_paths.dictionary_dir.clone())?;
+    if let Err(error) = config_state.save(new_config) {
+        if let Err(rollback_error) = dictionary.relocate(old_paths.dictionary_dir) {
+            startup_log(&format!(
+                "cache directory rollback failed: {rollback_error}"
+            ));
+        }
+        return Err(format!("保存缓存目录配置失败：{error}"));
+    }
+    Ok(cache_storage::CacheStorageInfo::from(&new_paths))
+}
+
+#[tauri::command]
+fn open_cache_directory(
+    app: tauri::AppHandle,
+    config_state: State<'_, config::ConfigState>,
+) -> Result<(), String> {
+    let root = cache_storage::resolve_cache_root(&app, &config_state.get());
+    cache_storage::validate_cache_root(&root)?;
+    #[cfg(target_os = "windows")]
+    let mut command = std::process::Command::new("explorer.exe");
+    #[cfg(target_os = "macos")]
+    let mut command = std::process::Command::new("open");
+    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+    let mut command = std::process::Command::new("xdg-open");
+    command
+        .arg(&root)
+        .spawn()
+        .map(|_| ())
+        .map_err(|error| format!("无法打开缓存目录 {}：{error}", root.display()))
 }
 
 #[tauri::command]
@@ -1873,6 +1942,7 @@ async fn synthesize_speech(
     rate: Option<f32>,
 ) -> Result<SynthesizedAudio, String> {
     let config = config_state.get();
+    let cache_paths = cache_storage::resolve_cache_paths(&app, &config);
     let api_key = api_key.unwrap_or(config.tts_api_key);
     let mut model = model.unwrap_or(config.tts_model);
     let configured_voice = if config.tts_accent == "uk" && !config.tts_voice_uk.trim().is_empty() {
@@ -1920,11 +1990,7 @@ async fn synthesize_speech(
     digest.update(b"\0");
     digest.update(endpoint.as_bytes());
     let cache_name = format!("{:x}.mp3", digest.finalize());
-    let cache_dir = app
-        .path()
-        .app_cache_dir()
-        .map_err(|_| "无法访问本机 TTS 缓存目录。".to_string())?
-        .join("tts");
+    let cache_dir = cache_paths.tts_dir;
     let cache_path = cache_dir.join(cache_name);
     if let Ok(audio) = tokio::fs::read(&cache_path).await {
         return Ok(SynthesizedAudio {
@@ -2768,6 +2834,9 @@ pub fn run() -> tauri::Result<()> {
         .manage(CacheGenerationManager::default())
         .invoke_handler(tauri::generate_handler![
             get_config,
+            cache_storage_info,
+            set_cache_directory,
+            open_cache_directory,
             get_reading_engine,
             save_config,
             set_motion_level,
@@ -2816,12 +2885,21 @@ pub fn run() -> tauri::Result<()> {
         .setup(|app| {
             startup_log("stage=single_instance.check.passed; setup.entered");
             startup_log("stage=dictionary_state.prepare.begin");
-            let dictionary_root = app
-                .path()
-                .app_local_data_dir()
-                .map_err(std::io::Error::other)?
-                .join("dictionary");
-            app.manage(dictionary::DictionaryState::new_deferred(dictionary_root));
+            let startup_config = app.state::<config::ConfigState>().get();
+            let cache_paths = cache_storage::resolve_cache_paths(&app.handle(), &startup_config);
+            if let Err(error) =
+                cache_storage::migrate_legacy_cache_on_first_portable_launch(&app.handle(), &cache_paths)
+            {
+                startup_log(&format!("portable cache migration deferred: {error}"));
+            }
+            startup_log(&format!(
+                "cache root selected source={:?} path={}",
+                cache_paths.source,
+                cache_paths.root.display()
+            ));
+            app.manage(dictionary::DictionaryState::new_deferred(
+                cache_paths.dictionary_dir,
+            ));
             startup_log("stage=dictionary_state.prepare.complete; SQLite deferred to worker");
             #[cfg(windows)]
             let webview_data = {

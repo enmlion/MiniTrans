@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { open, save } from '@tauri-apps/plugin-dialog';
-import { BookOpen, Check, Database, Download, Eye, EyeOff, Languages, MessageSquareText, PanelLeftClose, PanelLeftOpen, Play, RotateCcw, Settings2, SlidersHorizontal, Sparkles, Square, X } from 'lucide-react';
+import { BookOpen, Check, Database, Download, Eye, EyeOff, FolderOpen, Languages, MessageSquareText, PanelLeftClose, PanelLeftOpen, Play, RotateCcw, Settings2, SlidersHorizontal, Sparkles, Square, X } from 'lucide-react';
 import { API_PRESETS, DEFAULT_SYSTEM_PROMPT, LANGUAGE_OPTIONS, type ApiMode, type DictionaryAiMode, type MotionLevel, type TranslationConfig } from '../types';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader } from '@/components/ui/card';
@@ -16,6 +16,7 @@ import ReadAloudButton from '@/components/ReadAloudButton';
 
 interface SettingsViewProps {
   config: TranslationConfig;
+  onCacheDirectoryChanged: (path: string | null) => Promise<{ root: string; dictionaryDir: string; ttsDir: string; source: 'custom' | 'portable' | 'system-fallback' }>;
   onResetDraft: () => void;
   onChange: (config: TranslationConfig) => void;
   onSave: () => void;
@@ -32,6 +33,7 @@ type SettingsCategory = 'dictionary' | 'service' | 'prompt' | 'general' | 'appea
 type DictionaryStatus = { available: boolean; path: string; message: string; cacheAvailable: boolean };
 type DictionaryDownloadProgress = { requestId: number; stage: string; downloadedBytes: number; totalBytes?: number; percent: number; message: string };
 type CacheStats = { entries: number; estimatedBytes: number };
+type CacheStorageInfo = { root: string; dictionaryDir: string; ttsDir: string; source: 'custom' | 'portable' | 'system-fallback' };
 type WordPreview = { words: string[]; duplicates: number; cached: number; pending: number };
 type CacheGenerationProgress = { taskId: number; state: string; total: number; completed: number; skippedCached: number; failedWords: string[]; currentWords: string[] };
 
@@ -65,7 +67,7 @@ function formatCacheBytes(bytes: number) {
   return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 }
 
-export default function SettingsView({ config, onResetDraft, onChange, onSave, saved, notice, ready, models, onModelsChange, fetchingModels, onFetchModels }: SettingsViewProps) {
+export default function SettingsView({ config, onCacheDirectoryChanged, onResetDraft, onChange, onSave, saved, notice, ready, models, onModelsChange, fetchingModels, onFetchModels }: SettingsViewProps) {
   const [category, setCategory] = useState<SettingsCategory>('dictionary');
   const [sidebarExpanded, setSidebarExpanded] = useState(readSidebarExpanded);
   const [apiKeyVisible, setApiKeyVisible] = useState(false);
@@ -79,6 +81,7 @@ export default function SettingsView({ config, onResetDraft, onChange, onSave, s
   const [dictionaryError, setDictionaryError] = useState('');
   const [downloadProgress, setDownloadProgress] = useState<DictionaryDownloadProgress | null>(null);
   const [cacheStats, setCacheStats] = useState<CacheStats | null>(null);
+  const [cacheStorage, setCacheStorage] = useState<CacheStorageInfo | null>(null);
   const [cacheBusy, setCacheBusy] = useState(false);
   const [cacheNotice, setCacheNotice] = useState('');
   const [wordPreview, setWordPreview] = useState<WordPreview | null>(null);
@@ -115,9 +118,14 @@ export default function SettingsView({ config, onResetDraft, onChange, onSave, s
     try { setCacheStats(await invoke<CacheStats>('cache_management_stats')); }
     catch (reason) { setCacheNotice(`读取 AI 缓存统计失败：${String(reason)}`); }
   };
+  const refreshCacheStorage = async () => {
+    try { setCacheStorage(await invoke<CacheStorageInfo>('cache_storage_info')); }
+    catch (reason) { setCacheNotice(`读取缓存位置失败：${String(reason)}`); }
+  };
   useEffect(() => {
     if (category !== 'cache') return;
     void refreshCacheStats();
+    void refreshCacheStorage();
     void invoke<CacheGenerationProgress | null>('cache_generation_status').then((progress) => { if (progress) setCacheGeneration(progress); }).catch(() => {});
     const timer = window.setInterval(() => void refreshCacheStats(), 3000);
     return () => window.clearInterval(timer);
@@ -243,6 +251,30 @@ export default function SettingsView({ config, onResetDraft, onChange, onSave, s
     setCacheNotice('');
     setCacheGeneration((current) => current && ['running', 'paused', 'stopping'].includes(current.state) ? current : null);
   };
+  const chooseCacheDirectory = async () => {
+    setCacheBusy(true);
+    try {
+      const path = await open({ directory: true, multiple: false, title: '选择 MiniTrans 缓存目录' });
+      if (!path || Array.isArray(path)) return;
+      setCacheStorage(await onCacheDirectoryChanged(path));
+      setCacheNotice('已切换并迁移缓存，建议重启 MiniTrans 后完全生效。');
+      await refreshCacheStats();
+    } catch (reason) { setCacheNotice(`切换缓存目录失败：${String(reason)}`); }
+    finally { setCacheBusy(false); }
+  };
+  const restoreDefaultCacheDirectory = async () => {
+    setCacheBusy(true);
+    try {
+      setCacheStorage(await onCacheDirectoryChanged(null));
+      setCacheNotice('已切换并迁移缓存，建议重启 MiniTrans 后完全生效。');
+      await refreshCacheStats();
+    } catch (reason) { setCacheNotice(`恢复默认缓存目录失败：${String(reason)}`); }
+    finally { setCacheBusy(false); }
+  };
+  const openCacheDirectory = async () => {
+    try { await invoke('open_cache_directory'); }
+    catch (reason) { setCacheNotice(`打开缓存目录失败：${String(reason)}`); }
+  };
 
   const toggleSidebar = () => setSidebarExpanded((expanded) => !expanded);
 
@@ -329,6 +361,12 @@ export default function SettingsView({ config, onResetDraft, onChange, onSave, s
         </CardContent></Card>}
 
         {category === 'cache' && <div className="cache-management-page settings-category-card">
+          <Card className="settings-section mac-settings-card shadcn-settings-card cache-management-card" aria-label="缓存存储位置"><CardHeader><span>存储位置</span>{cacheStorage && <span className="cache-location-source">{cacheStorage.source === 'custom' ? '自定义目录' : cacheStorage.source === 'portable' ? '安装目录（便携）' : '系统默认（兜底）'}</span>}</CardHeader><CardContent>
+            <p className="cache-storage-path" title={cacheStorage?.root ?? ''}>{cacheStorage?.root ?? '正在读取实际缓存路径…'}</p>
+            <p className="cache-management-description">词典与 AI 缓存保存在 dictionary 子目录，TTS 音频保存在 tts 子目录。</p>
+            <div className="cache-management-actions"><Button type="button" variant="secondary" disabled={cacheBusy} onClick={() => void chooseCacheDirectory()}><FolderOpen size={15} />更改目录</Button><Button type="button" variant="secondary" disabled={cacheBusy || !config.customCacheDir} onClick={() => void restoreDefaultCacheDirectory()}><RotateCcw size={14} />恢复默认</Button><Button type="button" variant="secondary" className="cache-refresh-button" onClick={() => void openCacheDirectory()}><FolderOpen size={14} />打开目录</Button></div>
+          </CardContent></Card>
+
           <Card className="settings-section mac-settings-card shadcn-settings-card cache-management-card" aria-label="AI 缓存管理"><CardHeader><span>AI 缓存</span><span className="cache-management-count">{cacheStats ? `${cacheStats.entries} 条 / ${formatCacheBytes(cacheStats.estimatedBytes)}` : '统计读取中…'}</span></CardHeader><CardContent>
             <p className="cache-management-description">包含词典讲解、划词翻译与句子工具缓存。导出文件仅含缓存表记录，不包含 API Key、请求地址或本机设置。</p>
             <div className="cache-management-actions cache-primary-actions"><div className="cache-primary-actions-left"><Button type="button" variant="secondary" disabled={cacheBusy} onClick={() => void exportWordCache()}><Download size={15} />导出 JSON</Button><Button type="button" variant="secondary" disabled={cacheBusy} onClick={() => void importWordCache()}>导入并合并</Button><Button type="button" variant="secondary" className="cache-refresh-button" disabled={cacheBusy} onClick={() => void refreshCacheStats()}>刷新统计</Button></div><Button type="button" variant="ghost" className="cache-clear-button" disabled={cacheBusy || !cacheStats?.entries} onClick={() => void clearWordCache()}>清空 AI 缓存</Button></div>

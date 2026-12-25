@@ -31,7 +31,7 @@ struct Connections {
 }
 
 pub struct DictionaryState {
-    root: PathBuf,
+    root: Mutex<PathBuf>,
     status: Mutex<String>,
     connections: Mutex<Connections>,
 }
@@ -79,7 +79,7 @@ impl DictionaryState {
 
     pub fn new_deferred(root: PathBuf) -> Self {
         Self {
-            root,
+            root: Mutex::new(root),
             status: Mutex::new("正在初始化本地词库…".to_string()),
             connections: Mutex::new(Connections {
                 ecdict: None,
@@ -88,8 +88,116 @@ impl DictionaryState {
         }
     }
 
+    pub fn relocate(&self, new_root: PathBuf) -> Result<(), String> {
+        let mut root = self
+            .root
+            .lock()
+            .map_err(|_| "词库目录状态暂不可用。".to_string())?;
+        if *root == new_root {
+            return Ok(());
+        }
+        fs::create_dir_all(&new_root).map_err(|error| format!("无法创建目标缓存目录：{error}"))?;
+        let mut connections = self
+            .connections
+            .lock()
+            .map_err(|_| "词库缓存暂不可用。".to_string())?;
+        let old_cache_path = root.join(CACHE_FILE);
+        let new_cache_path = new_root.join(CACHE_FILE);
+        let old_ecdict_path = root.join(DICTIONARY_FILE);
+        let new_ecdict_path = new_root.join(DICTIONARY_FILE);
+
+        let source_rows = if let Some(cache) = connections.cache.as_ref() {
+            cache
+                .execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
+                .map_err(|error| format!("刷新旧 AI 缓存失败：{error}"))?;
+            let mut statement = cache
+                .prepare("SELECT cache_key, query, response, created_at FROM ai_explanations")
+                .map_err(|error| format!("读取旧 AI 缓存失败：{error}"))?;
+            let rows = statement
+                .query_map([], |row| {
+                    Ok(AiCacheRecord {
+                        cache_key: row.get(0)?,
+                        query: row.get(1)?,
+                        response: row.get(2)?,
+                        created_at: row.get(3)?,
+                    })
+                })
+                .map_err(|error| format!("查询旧 AI 缓存失败：{error}"))?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|error| format!("读取旧 AI 缓存记录失败：{error}"))?;
+            rows
+        } else {
+            Vec::new()
+        };
+
+        if !new_cache_path.exists() && old_cache_path.is_file() {
+            crate::cache_storage::copy_sqlite_with_sidecars(&old_cache_path, &new_cache_path)?;
+        }
+        if !new_ecdict_path.exists() && old_ecdict_path.is_file() {
+            fs::copy(&old_ecdict_path, &new_ecdict_path)
+                .map_err(|error| format!("复制 ECDICT 数据库失败：{error}"))?;
+        }
+
+        let ecdict = if new_ecdict_path.is_file() {
+            Some(open_ecdict(&new_ecdict_path)?)
+        } else {
+            None
+        };
+        let cache = open_cache_database(&new_cache_path)?;
+        if !new_cache_path.exists() && !source_rows.is_empty() {
+            let transaction = cache
+                .unchecked_transaction()
+                .map_err(|error| format!("无法开始缓存迁移事务：{error}"))?;
+            for record in &source_rows {
+                transaction
+                    .execute(
+                        "INSERT OR IGNORE INTO ai_explanations(cache_key, query, response, created_at) VALUES (?1, ?2, ?3, ?4)",
+                        params![record.cache_key, record.query, record.response, record.created_at],
+                    )
+                    .map_err(|error| format!("迁移 AI 缓存记录失败：{error}"))?;
+            }
+            transaction
+                .commit()
+                .map_err(|error| format!("提交 AI 缓存迁移失败：{error}"))?;
+        } else if !source_rows.is_empty() {
+            let transaction = cache
+                .unchecked_transaction()
+                .map_err(|error| format!("无法开始缓存合并事务：{error}"))?;
+            for record in &source_rows {
+                transaction
+                    .execute(
+                        "INSERT INTO ai_explanations(cache_key, query, response, created_at) VALUES (?1, ?2, ?3, ?4) ON CONFLICT(cache_key) DO UPDATE SET query=excluded.query, response=excluded.response, created_at=excluded.created_at WHERE excluded.created_at > ai_explanations.created_at",
+                        params![record.cache_key, record.query, record.response, record.created_at],
+                    )
+                    .map_err(|error| format!("合并 AI 缓存记录失败：{error}"))?;
+            }
+            transaction
+                .commit()
+                .map_err(|error| format!("提交 AI 缓存合并失败：{error}"))?;
+        }
+
+        connections.ecdict = ecdict;
+        connections.cache = Some(cache);
+        *root = new_root;
+        *self
+            .status
+            .lock()
+            .map_err(|_| "词库状态暂不可用。".to_string())? = if connections.ecdict.is_some() {
+            "已导入".into()
+        } else {
+            "未导入词库".into()
+        };
+        Ok(())
+    }
+
     pub fn initialize(&self) {
-        let ecdict_path = self.root.join(DICTIONARY_FILE);
+        let root = self.root.lock().expect("dictionary root mutex poisoned");
+        let root_path = root.clone();
+        let mut connections = self
+            .connections
+            .lock()
+            .expect("dictionary mutex poisoned during initialization");
+        let ecdict_path = root_path.join(DICTIONARY_FILE);
         let mut status = "未导入词库".to_string();
         let ecdict = if ecdict_path.is_file() {
             match open_ecdict(&ecdict_path) {
@@ -105,9 +213,9 @@ impl DictionaryState {
         } else {
             None
         };
-        let cache = fs::create_dir_all(&self.root)
+        let cache = fs::create_dir_all(&root_path)
             .and_then(|_| {
-                Connection::open(self.root.join(CACHE_FILE)).map_err(std::io::Error::other)
+                Connection::open(root_path.join(CACHE_FILE)).map_err(std::io::Error::other)
             })
             .and_then(|connection| {
                 connection
@@ -125,10 +233,6 @@ impl DictionaryState {
                 Ok(connection)
             })
             .ok();
-        let mut connections = self
-            .connections
-            .lock()
-            .expect("dictionary mutex poisoned during initialization");
         connections.ecdict = ecdict;
         connections.cache = cache;
         *self
@@ -138,14 +242,15 @@ impl DictionaryState {
     }
 
     pub fn status(&self) -> DictionaryStatus {
+        let root = self
+            .root
+            .lock()
+            .expect("dictionary root mutex poisoned")
+            .clone();
         let connections = self.connections.lock().expect("dictionary mutex poisoned");
         DictionaryStatus {
             available: connections.ecdict.is_some(),
-            path: self
-                .root
-                .join(DICTIONARY_FILE)
-                .to_string_lossy()
-                .into_owned(),
+            path: root.join(DICTIONARY_FILE).to_string_lossy().into_owned(),
             message: self
                 .status
                 .lock()
@@ -179,9 +284,14 @@ impl DictionaryState {
         {
             return Err("请选择 .db 或 .sqlite 格式的 ECDICT 数据库。".into());
         }
-        let destination = self.root.join(DICTIONARY_FILE);
-        fs::create_dir_all(&self.root).map_err(|error| format!("无法创建词库目录：{error}"))?;
-        let temporary = self.root.join("ecdict.db.importing");
+        let root = self
+            .root
+            .lock()
+            .map_err(|_| "词库目录状态暂不可用。".to_string())?
+            .clone();
+        let destination = root.join(DICTIONARY_FILE);
+        fs::create_dir_all(&root).map_err(|error| format!("无法创建词库目录：{error}"))?;
+        let temporary = root.join("ecdict.db.importing");
         fs::copy(source, &temporary).map_err(|error| format!("复制词库失败：{error}"))?;
         let validation = match open_ecdict(&temporary) {
             Ok(connection) => connection,
@@ -485,6 +595,23 @@ impl DictionaryState {
             .collect();
         Ok(words)
     }
+}
+
+fn open_cache_database(path: &Path) -> Result<Connection, String> {
+    let connection =
+        Connection::open(path).map_err(|error| format!("打开 AI 缓存数据库失败：{error}"))?;
+    connection
+        .execute_batch(
+            "PRAGMA journal_mode=WAL;
+             CREATE TABLE IF NOT EXISTS ai_explanations (
+               cache_key TEXT PRIMARY KEY,
+               query TEXT NOT NULL,
+               response TEXT NOT NULL,
+               created_at INTEGER NOT NULL DEFAULT (unixepoch())
+             );",
+        )
+        .map_err(|error| format!("初始化 AI 缓存数据库失败：{error}"))?;
+    Ok(connection)
 }
 
 #[cfg(windows)]

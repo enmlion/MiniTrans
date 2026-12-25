@@ -43,6 +43,7 @@ export interface TranslationConfig {
   fontFamily: ReadingFontFamily;
   fontSize: 14 | 15 | 16 | 18 | 20;
   dictionaryAiMode: DictionaryAiMode;
+  customCacheDir: string | null;
   reasoningEnabled: boolean;
   apiMode: ApiMode;
   apiHost: string;
@@ -89,6 +90,7 @@ export const DEFAULT_CONFIG: TranslationConfig = {
   fontFamily: 'harmony',
   fontSize: 16,
   dictionaryAiMode: 'auto',
+  customCacheDir: null,
   reasoningEnabled: false,
   apiMode: 'openai-chat',
   apiHost: API_PRESETS['openai-chat'].host,

@@ -6,7 +6,7 @@
 
 MiniTrans 是 Windows 桌面词典与翻译程序。前端使用 React 和 TypeScript，构建工具为 Vite。桌面窗口、系统集成和网络请求由 Tauri v2 与 Rust 实现。前后端通过 Tauri command 和事件通信。
 
-当前版本为 `1.3.1`，版本号在根目录 `package.json`、`src-tauri/Cargo.toml` 和 `src-tauri/tauri.conf.json` 中保持一致。大版本由用户决定，新增功能递增第二位，修复和维护递增第三位。
+当前版本为 `1.4.0`，版本号在根目录 `package.json`、`src-tauri/Cargo.toml` 和 `src-tauri/tauri.conf.json` 中保持一致。大版本由用户决定，新增功能递增第二位，修复和维护递增第三位。
 
 ```mermaid
 flowchart LR
@@ -157,7 +157,9 @@ SSE 解码器处理分块 UTF-8、多个 `data:` 行和结束标记。网络错�
 
 ECDICT 数据库和缓存数据库分别管理。ECDICT 以只读方式打开，MiniTrans 将查询结果解析成前端所需词头、释义、音标、词形和标签字段。通过设置页可以导入本地 `.db` / `.sqlite` 文件，也可以下载 ECDICT ZIP，解压后验证数据库并替换安装。
 
-SQLite 缓存文件名为 `minitrans-cache.sqlite`，创建在 Tauri `app_local_data_dir()/dictionary/` 中。表 `ai_explanations` 保存缓存 key、查询文本、响应文本和更新时间。当前写入此表的请求包括：
+缓存位置由 `cache_storage.rs` 统一解析。优先使用配置 `customCacheDir` 指定的可写目录，其次使用 exe 同级 `cache/`，两者都不可写时回退到旧的系统目录。便携目录首次启用时会复制旧 AI SQLite、ECDICT 和 TTS 文件，保留原文件。设置页可切换目录，AI 缓存合并到目标数据库，ECDICT 在目标缺失时复制，TTS 目录迁移采用目录副本且原目录保留。系统兜底时词典仍在 `app_local_data_dir()/dictionary/`，TTS 仍在 `app_cache_dir()/tts/`。
+
+SQLite 缓存文件名为 `minitrans-cache.sqlite`，保存于实际缓存位置的 `dictionary/` 中。表 `ai_explanations` 保存缓存 key、查询文本、响应文本和更新时间。当前写入此表的请求包括：
 
 - AI 词典讲解。key 包含 API 模式、目标语言、固定标识 `high`、模型、endpoint 和规范化查询。保留 `high` 是为了直接复用历史高中档缓存，已有内容会保留，重新讲解才会按通用提示词刷新。
 - 划词翻译。key 使用 `translate:v1:auto:` 前缀，并纳入目标语言、请求模式、provider/model、endpoint、提示词和 trim 后原文的摘要。
@@ -165,7 +167,7 @@ SQLite 缓存文件名为 `minitrans-cache.sqlite`，创建在 Tauri `app_local_
 
 词典基本查询来自 ECDICT 数据库，不通过上述 AI 缓存保存。词典页句子译文另有前端内存缓存，按原文、方向、目标语言、风格和模型区分，最多保留 100 项，应用退出后不保留。
 
-TTS 音频缓存是独立的 MP3 文件，放在 Tauri `app_cache_dir()/tts/`。缓存摘要纳入文本、模型、音色、语速和 endpoint。它与 SQLite AI 缓存分开。
+TTS 音频缓存是独立的 MP3 文件，放在实际缓存位置的 `tts/`。缓存摘要纳入文本、模型、音色、语速和 endpoint。它与 SQLite AI 缓存分开。
 
 ### 缓存管理页
 

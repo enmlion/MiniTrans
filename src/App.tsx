@@ -13,7 +13,8 @@ import { Card, CardContent, CardHeader } from './components/ui/card';
 import { Separator } from './components/ui/separator';
 import { DEFAULT_CONFIG, LANGUAGE_OPTIONS, splitLegacyEndpoint, WINDOW_LABELS, type ApiMode, type ApiProfile, type DictionaryAiMode, type LoadingStyle, type MotionLevel, type PronunciationAccent, type PronunciationRate, type ReadingEngine, type ReadingFontFamily, type TextRevealStyle, type ViewName } from './types';
 
-type NativeConfig = { apiUrl?: string; apiMode: ApiMode; apiHost: string; apiPath: string; apiKey: string; youdaoAppKey: string; youdaoSecret: string; model: string; targetLanguage: string; enabled: boolean; apiProfiles: Partial<Record<ApiMode, ApiProfile>>; systemPrompt?: string; motionLevel?: MotionLevel; loadingStyle?: LoadingStyle; textRevealStyle?: TextRevealStyle; fontFamily?: ReadingFontFamily; fontSize?: 14 | 15 | 16 | 18 | 20; dictionaryAiMode?: DictionaryAiMode; readingEngine?: ReadingEngine; ttsBaseUrl?: string; ttsApiKey?: string; ttsModel?: string; ttsVoice?: string; ttsVoiceUs?: string; ttsVoiceUk?: string; ttsAccent?: PronunciationAccent; ttsRate?: PronunciationRate; ttsAutoPronounce?: boolean; ttsHoverPronounce?: boolean };
+type NativeConfig = { apiUrl?: string; apiMode: ApiMode; apiHost: string; apiPath: string; apiKey: string; youdaoAppKey: string; youdaoSecret: string; model: string; targetLanguage: string; enabled: boolean; apiProfiles: Partial<Record<ApiMode, ApiProfile>>; systemPrompt?: string; motionLevel?: MotionLevel; loadingStyle?: LoadingStyle; textRevealStyle?: TextRevealStyle; fontFamily?: ReadingFontFamily; fontSize?: 14 | 15 | 16 | 18 | 20; dictionaryAiMode?: DictionaryAiMode; customCacheDir?: string | null; readingEngine?: ReadingEngine; ttsBaseUrl?: string; ttsApiKey?: string; ttsModel?: string; ttsVoice?: string; ttsVoiceUs?: string; ttsVoiceUk?: string; ttsAccent?: PronunciationAccent; ttsRate?: PronunciationRate; ttsAutoPronounce?: boolean; ttsHoverPronounce?: boolean };
+type CacheStorageInfo = { root: string; dictionaryDir: string; ttsDir: string; source: 'custom' | 'portable' | 'system-fallback' };
 type TranslationResponse = { text: string; cached: boolean };
 
 const READING_FONT_STACKS: Record<ReadingFontFamily, string> = {
@@ -229,7 +230,7 @@ function App() {
       void invoke<NativeConfig>('get_config').then((value) => {
         if (disposed) return;
         const address = value.apiHost ? { apiHost: value.apiHost, apiPath: value.apiPath } : splitLegacyEndpoint(value.apiUrl ?? '');
-        const loadedConfig = { ...DEFAULT_CONFIG, ...address, apiMode: value.apiMode, apiKey: value.apiKey, youdaoAppKey: value.youdaoAppKey, youdaoSecret: value.youdaoSecret, model: value.model, targetLanguage: value.targetLanguage, showSelectionToolbar: value.enabled, apiProfiles: value.apiProfiles ?? {}, systemPrompt: value.systemPrompt || DEFAULT_CONFIG.systemPrompt, motionLevel: value.motionLevel ?? 'medium', loadingStyle: value.loadingStyle ?? 'decode', textRevealStyle: value.textRevealStyle ?? 'blur', fontFamily: value.fontFamily ?? 'harmony', fontSize: value.fontSize ?? 16, dictionaryAiMode: value.dictionaryAiMode ?? 'auto', readingEngine: value.readingEngine ?? 'system', ttsBaseUrl: value.ttsBaseUrl ?? DEFAULT_CONFIG.ttsBaseUrl, ttsApiKey: value.ttsApiKey ?? '', ttsModel: value.ttsModel ?? 'tts-1', ttsVoiceUs: value.ttsVoiceUs ?? (value.ttsVoice && value.ttsVoice !== 'alloy' ? value.ttsVoice : DEFAULT_CONFIG.ttsVoiceUs), ttsVoiceUk: value.ttsVoiceUk ?? '', ttsAccent: value.ttsAccent ?? 'us', ttsRate: value.ttsRate ?? 1, ttsAutoPronounce: value.ttsAutoPronounce ?? false, ttsHoverPronounce: value.ttsHoverPronounce ?? false };
+        const loadedConfig = { ...DEFAULT_CONFIG, ...address, apiMode: value.apiMode, apiKey: value.apiKey, youdaoAppKey: value.youdaoAppKey, youdaoSecret: value.youdaoSecret, model: value.model, targetLanguage: value.targetLanguage, showSelectionToolbar: value.enabled, apiProfiles: value.apiProfiles ?? {}, systemPrompt: value.systemPrompt || DEFAULT_CONFIG.systemPrompt, motionLevel: value.motionLevel ?? 'medium', loadingStyle: value.loadingStyle ?? 'decode', textRevealStyle: value.textRevealStyle ?? 'blur', fontFamily: value.fontFamily ?? 'harmony', fontSize: value.fontSize ?? 16, dictionaryAiMode: value.dictionaryAiMode ?? 'auto', customCacheDir: value.customCacheDir ?? null, readingEngine: value.readingEngine ?? 'system', ttsBaseUrl: value.ttsBaseUrl ?? DEFAULT_CONFIG.ttsBaseUrl, ttsApiKey: value.ttsApiKey ?? '', ttsModel: value.ttsModel ?? 'tts-1', ttsVoiceUs: value.ttsVoiceUs ?? (value.ttsVoice && value.ttsVoice !== 'alloy' ? value.ttsVoice : DEFAULT_CONFIG.ttsVoiceUs), ttsVoiceUk: value.ttsVoiceUk ?? '', ttsAccent: value.ttsAccent ?? 'us', ttsRate: value.ttsRate ?? 1, ttsAutoPronounce: value.ttsAutoPronounce ?? false, ttsHoverPronounce: value.ttsHoverPronounce ?? false };
         setConfig(loadedConfig);
         setSavedConfig(loadedConfig);
         setActiveMotion(value.motionLevel ?? 'medium');
@@ -321,12 +322,19 @@ function App() {
   async function saveConfig() {
     setNotice('');
     setSaved(false);
-    const nativeConfig: NativeConfig = { apiMode: config.apiMode, apiHost: config.apiHost.trim(), apiPath: config.apiPath.trim(), apiKey: config.apiKey.trim(), youdaoAppKey: config.youdaoAppKey.trim(), youdaoSecret: config.youdaoSecret.trim(), model: config.model.trim(), targetLanguage: config.targetLanguage, enabled: config.showSelectionToolbar, apiProfiles: config.apiProfiles, systemPrompt: config.systemPrompt, motionLevel: config.motionLevel, loadingStyle: config.loadingStyle, textRevealStyle: config.textRevealStyle, fontFamily: config.fontFamily, fontSize: config.fontSize, dictionaryAiMode: config.dictionaryAiMode, readingEngine: config.readingEngine, ttsBaseUrl: config.ttsBaseUrl.trim(), ttsApiKey: config.ttsApiKey.trim(), ttsModel: config.ttsModel.trim(), ttsVoice: config.ttsVoiceUs.trim(), ttsVoiceUs: config.ttsVoiceUs.trim(), ttsVoiceUk: config.ttsVoiceUk.trim(), ttsAccent: config.ttsAccent, ttsRate: config.ttsRate, ttsAutoPronounce: config.ttsAutoPronounce, ttsHoverPronounce: config.ttsHoverPronounce };
+    const nativeConfig: NativeConfig = { apiMode: config.apiMode, apiHost: config.apiHost.trim(), apiPath: config.apiPath.trim(), apiKey: config.apiKey.trim(), youdaoAppKey: config.youdaoAppKey.trim(), youdaoSecret: config.youdaoSecret.trim(), model: config.model.trim(), targetLanguage: config.targetLanguage, enabled: config.showSelectionToolbar, apiProfiles: config.apiProfiles, systemPrompt: config.systemPrompt, motionLevel: config.motionLevel, loadingStyle: config.loadingStyle, textRevealStyle: config.textRevealStyle, fontFamily: config.fontFamily, fontSize: config.fontSize, dictionaryAiMode: config.dictionaryAiMode, customCacheDir: config.customCacheDir, readingEngine: config.readingEngine, ttsBaseUrl: config.ttsBaseUrl.trim(), ttsApiKey: config.ttsApiKey.trim(), ttsModel: config.ttsModel.trim(), ttsVoice: config.ttsVoiceUs.trim(), ttsVoiceUs: config.ttsVoiceUs.trim(), ttsVoiceUk: config.ttsVoiceUk.trim(), ttsAccent: config.ttsAccent, ttsRate: config.ttsRate, ttsAutoPronounce: config.ttsAutoPronounce, ttsHoverPronounce: config.ttsHoverPronounce };
     try {
       await invoke('save_config', { config: nativeConfig });
        setSavedConfig(config);
       setSaved(true);
     } catch (error) { setNotice(`保存失败：${String(error)}`); }
+  }
+
+  async function changeCacheDirectory(customCacheDir: string | null): Promise<CacheStorageInfo> {
+    const storage = await invoke<CacheStorageInfo>('set_cache_directory', { customCacheDir });
+    setConfig((current) => ({ ...current, customCacheDir }));
+    setSavedConfig((current) => ({ ...current, customCacheDir }));
+    return storage;
   }
 
   async function fetchModels() {
@@ -373,7 +381,7 @@ function App() {
   }
 
   if (view === 'toolbar') return <ToolbarView onTranslate={() => { void invoke('show_translation_window').catch((error) => console.error('打开划词翻译卡片失败', error)); }} onExpand={() => { void invoke('show_dictionary_with_selection').catch((error) => console.error('在主窗口展开划词结果失败', error)); }} />;
-  if (view === 'settings') return <SettingsView config={config} onResetDraft={() => {
+  if (view === 'settings') return <SettingsView config={config} onCacheDirectoryChanged={changeCacheDirectory} onResetDraft={() => {
     setConfig(savedConfig);
     setModels(savedConfig.apiProfiles[savedConfig.apiMode]?.models ?? []);
     setSaved(false);
