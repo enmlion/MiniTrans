@@ -21,7 +21,9 @@ export type ApiMode = keyof typeof API_PRESETS;
 export interface ApiProfile {
   apiHost: string;
   apiPath: string;
-  apiKey: string;
+  apiKey?: string;
+  apiKeyConfigured?: boolean;
+  apiKeyChanged?: boolean;
   youdaoAppKey: string;
   youdaoSecret: string;
   model: string;
@@ -49,6 +51,8 @@ export interface TranslationConfig {
   apiHost: string;
   apiPath: string;
   apiKey: string;
+  apiKeyConfigured: boolean;
+  apiKeyChanged: boolean;
   youdaoAppKey: string;
   youdaoSecret: string;
   model: string;
@@ -60,6 +64,8 @@ export interface TranslationConfig {
   readingEngine: ReadingEngine;
   ttsBaseUrl: string;
   ttsApiKey: string;
+  ttsApiKeyConfigured: boolean;
+  ttsApiKeyChanged: boolean;
   ttsModel: string;
   ttsVoiceUs: string;
   ttsVoiceUk: string;
@@ -96,6 +102,8 @@ export const DEFAULT_CONFIG: TranslationConfig = {
   apiHost: API_PRESETS['openai-chat'].host,
   apiPath: API_PRESETS['openai-chat'].path,
   apiKey: '',
+  apiKeyConfigured: false,
+  apiKeyChanged: false,
   youdaoAppKey: '',
   youdaoSecret: '',
   model: 'gpt-4o-mini',
@@ -107,6 +115,8 @@ export const DEFAULT_CONFIG: TranslationConfig = {
   readingEngine: 'system',
   ttsBaseUrl: 'https://api.openai.com/v1',
   ttsApiKey: '',
+  ttsApiKeyConfigured: false,
+  ttsApiKeyChanged: false,
   ttsModel: 'tts-1',
   ttsVoiceUs: 'Beth_v3.1',
   ttsVoiceUk: '',

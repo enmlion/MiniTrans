@@ -170,7 +170,7 @@ export default function ReadAloudButton({ text, settings, className, useDraftCon
             voice: selectedVoice,
             rate: settings.ttsRate,
             baseUrl: settings.ttsBaseUrl.trim(),
-            apiKey: settings.ttsApiKey.trim(),
+            ...(settings.ttsApiKey.trim() ? { apiKey: settings.ttsApiKey.trim() } : {}),
           } : {}),
         });
         if (tokenRef.current !== activeToken || token !== activeToken) return;

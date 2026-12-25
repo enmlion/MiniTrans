@@ -1,6 +1,7 @@
 mod cache_storage;
 mod config;
 mod dictionary;
+mod secrets;
 mod selection;
 mod translator;
 mod tray;
@@ -260,8 +261,39 @@ async fn wait_for_cancellation(cancelled: Arc<AtomicBool>) {
 }
 
 #[tauri::command]
-fn get_config(state: State<'_, config::ConfigState>) -> AppConfig {
-    state.get()
+fn get_config(state: State<'_, config::ConfigState>) -> serde_json::Value {
+    let config = state.get();
+    let api_key_configured = !config.api_key.is_empty();
+    let tts_api_key_configured = !config.tts_api_key.is_empty();
+    let mut response = serde_json::to_value(&config).unwrap_or_else(|_| serde_json::json!({}));
+    if let Some(object) = response.as_object_mut() {
+        object.insert(
+            "apiKeyConfigured".into(),
+            serde_json::Value::Bool(api_key_configured),
+        );
+        object.insert(
+            "ttsApiKeyConfigured".into(),
+            serde_json::Value::Bool(tts_api_key_configured),
+        );
+        if let Some(profiles) = object
+            .get_mut("apiProfiles")
+            .and_then(|value| value.as_object_mut())
+        {
+            for (mode, profile) in profiles {
+                let configured = config
+                    .api_profiles
+                    .get(mode)
+                    .is_some_and(|entry| !entry.api_key.is_empty());
+                if let Some(profile) = profile.as_object_mut() {
+                    profile.insert(
+                        "apiKeyConfigured".into(),
+                        serde_json::Value::Bool(configured),
+                    );
+                }
+            }
+        }
+    }
+    response
 }
 
 #[tauri::command]
@@ -270,8 +302,19 @@ fn get_reading_engine(state: State<'_, config::ConfigState>) -> String {
 }
 
 #[tauri::command]
-fn save_config(config: AppConfig, state: State<'_, config::ConfigState>) -> Result<(), String> {
-    state.save(config).map_err(|error| error.to_string())
+fn save_config(
+    mut config: AppConfig,
+    api_key_changed: Option<bool>,
+    tts_api_key_changed: Option<bool>,
+    state: State<'_, config::ConfigState>,
+) -> Result<(), String> {
+    state
+        .save_with_secret_updates(
+            &mut config,
+            api_key_changed.unwrap_or(false),
+            tts_api_key_changed.unwrap_or(false),
+        )
+        .map_err(|error| error.to_string())
 }
 
 #[tauri::command]
@@ -2611,7 +2654,26 @@ fn cancel_translation(request_id: u32, translation: State<'_, TranslationState>)
 }
 
 #[tauri::command]
-async fn fetch_models(config: config::AppConfig) -> Result<Vec<String>, String> {
+async fn fetch_models(
+    mut config: config::AppConfig,
+    state: State<'_, config::ConfigState>,
+) -> Result<Vec<String>, String> {
+    if config.api_key.trim().is_empty() {
+        let saved = state.get();
+        if saved.api_mode == config.api_mode {
+            config.api_key = saved.api_key;
+        } else {
+            let mode = serde_json::to_value(config.api_mode)
+                .ok()
+                .and_then(|value| value.as_str().map(str::to_string))
+                .unwrap_or_default();
+            config.api_key = saved
+                .api_profiles
+                .get(&mode)
+                .map(|profile| profile.api_key.clone())
+                .unwrap_or_default();
+        }
+    }
     translator::fetch_models(&config).await
 }
 

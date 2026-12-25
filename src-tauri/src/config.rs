@@ -19,6 +19,7 @@ pub struct AppConfig {
     pub api_mode: ApiMode,
     pub api_host: String,
     pub api_path: String,
+    #[serde(skip_serializing)]
     pub api_key: String,
     pub youdao_app_key: String,
     pub youdao_secret: String,
@@ -50,6 +51,7 @@ pub struct AppConfig {
     #[serde(default = "default_tts_base_url")]
     pub tts_base_url: String,
     #[serde(default)]
+    #[serde(skip_serializing)]
     pub tts_api_key: String,
     #[serde(default = "default_tts_model")]
     pub tts_model: String,
@@ -166,7 +168,10 @@ fn legacy_default_system_prompt() -> &'static str {
 pub struct ApiProfile {
     pub api_host: String,
     pub api_path: String,
+    #[serde(skip_serializing)]
     pub api_key: String,
+    #[serde(default, skip_serializing)]
+    pub api_key_changed: bool,
     pub youdao_app_key: String,
     pub youdao_secret: String,
     pub model: String,
@@ -340,6 +345,15 @@ impl ConfigState {
     }
 
     pub fn save(&self, mut config: AppConfig) -> std::io::Result<()> {
+        self.save_with_secret_updates(&mut config, false, false)
+    }
+
+    pub fn save_with_secret_updates(
+        &self,
+        config: &mut AppConfig,
+        api_key_changed: bool,
+        tts_api_key_changed: bool,
+    ) -> std::io::Result<()> {
         let invalid = |message| std::io::Error::new(std::io::ErrorKind::InvalidInput, message);
         if config.model.trim().is_empty() {
             return Err(invalid("请填写模型名称。".to_string()));
@@ -396,6 +410,79 @@ impl ConfigState {
             .ok()
             .and_then(|value| value.as_str().map(str::to_string))
             .unwrap_or_else(|| "openai-chat".to_string());
+        let previous = self
+            .0
+            .lock()
+            .map_err(|_| invalid("设置状态不可用。".to_string()))?
+            .clone();
+        let mut credential_changes = Vec::<(String, Option<String>, Option<String>)>::new();
+
+        for (mode, profile) in &mut config.api_profiles {
+            let account = api_key_account(mode);
+            if profile.api_key_changed {
+                let old_secret = read_secret(&account)?;
+                let new_secret = (!profile.api_key.is_empty()).then(|| profile.api_key.clone());
+                credential_changes.push((account, old_secret, new_secret));
+            } else if let Some(stored) = read_secret(&account)? {
+                profile.api_key = stored;
+            } else {
+                profile.api_key = previous
+                    .api_profiles
+                    .get(mode)
+                    .map(|old_profile| old_profile.api_key.clone())
+                    .unwrap_or_default();
+                if !profile.api_key.is_empty() {
+                    credential_changes.push((account, None, Some(profile.api_key.clone())));
+                }
+            }
+            profile.api_key_changed = false;
+        }
+
+        let active_account = api_key_account(&current_mode);
+        if api_key_changed {
+            credential_changes.push((
+                active_account.clone(),
+                read_secret(&active_account)?,
+                (!config.api_key.is_empty()).then(|| config.api_key.clone()),
+            ));
+        } else if let Some(stored) = read_secret(&active_account)? {
+            config.api_key = stored;
+        } else if let Some(profile) = config.api_profiles.get(&current_mode) {
+            config.api_key = profile.api_key.clone();
+        } else if previous.api_mode == config.api_mode {
+            config.api_key = previous.api_key.clone();
+        } else {
+            config.api_key.clear();
+        }
+        if !api_key_changed
+            && !config.api_key.is_empty()
+            && !credential_changes
+                .iter()
+                .any(|(account, _, _)| account == &active_account)
+        {
+            credential_changes.push((active_account.clone(), None, Some(config.api_key.clone())));
+        }
+
+        let previous_tts_secret = read_secret("tts-api-key")?;
+        if tts_api_key_changed {
+            credential_changes.push((
+                "tts-api-key".to_string(),
+                previous_tts_secret,
+                (!config.tts_api_key.is_empty()).then(|| config.tts_api_key.clone()),
+            ));
+        } else if let Some(stored) = previous_tts_secret {
+            config.tts_api_key = stored;
+        } else {
+            config.tts_api_key = previous.tts_api_key.clone();
+            if !config.tts_api_key.is_empty() {
+                credential_changes.push((
+                    "tts-api-key".to_string(),
+                    None,
+                    Some(config.tts_api_key.clone()),
+                ));
+            }
+        }
+
         let models = config
             .api_profiles
             .get(&current_mode)
@@ -407,16 +494,131 @@ impl ConfigState {
                 api_host: config.api_host.clone(),
                 api_path: config.api_path.clone(),
                 api_key: config.api_key.clone(),
+                api_key_changed: false,
                 youdao_app_key: config.youdao_app_key.clone(),
                 youdao_secret: config.youdao_secret.clone(),
                 model: config.model.clone(),
                 models,
             },
         );
-        save(&config)?;
-        *self.0.lock().expect("config mutex poisoned") = config;
+
+        let mut applied_credentials = Vec::<(String, Option<String>)>::new();
+        for (account, old_secret, new_secret) in credential_changes {
+            let result = match new_secret {
+                Some(secret) => write_secret(&account, &secret),
+                None => delete_secret(&account),
+            };
+            if let Err(error) = result {
+                let mut rollback_failed = false;
+                for (rollback_account, rollback_secret) in applied_credentials.into_iter().rev() {
+                    let rollback = match rollback_secret {
+                        Some(secret) => write_secret(&rollback_account, &secret),
+                        None => delete_secret(&rollback_account),
+                    };
+                    rollback_failed |= rollback.is_err();
+                }
+                if rollback_failed {
+                    return Err(std::io::Error::other(
+                        "凭据保存失败且回滚未完成。请重新保存密钥设置。",
+                    ));
+                }
+                return Err(error);
+            }
+            applied_credentials.push((account, old_secret));
+        }
+
+        if let Err(error) = save(config) {
+            let mut rollback_failed = false;
+            for (account, previous_secret) in applied_credentials.into_iter().rev() {
+                let rollback = match previous_secret {
+                    Some(secret) => write_secret(&account, &secret),
+                    None => delete_secret(&account),
+                };
+                rollback_failed |= rollback.is_err();
+            }
+            if rollback_failed {
+                return Err(std::io::Error::other(
+                    "配置保存失败且凭据回滚未完成。请重新保存密钥设置。",
+                ));
+            }
+            return Err(error);
+        }
+        *self.0.lock().expect("config mutex poisoned") = config.clone();
         Ok(())
     }
+}
+
+fn api_key_account(mode: &str) -> String {
+    format!("api-key:{mode}")
+}
+
+fn read_secret(account: &str) -> std::io::Result<Option<String>> {
+    crate::secrets::get(account).map_err(std::io::Error::other)
+}
+
+fn write_secret(account: &str, secret: &str) -> std::io::Result<()> {
+    if secret.is_empty() {
+        delete_secret(account)
+    } else {
+        crate::secrets::set(account, secret).map_err(std::io::Error::other)
+    }
+}
+
+fn delete_secret(account: &str) -> std::io::Result<()> {
+    crate::secrets::delete(account).map_err(std::io::Error::other)
+}
+
+fn migrate_legacy_secrets(config: &mut AppConfig) -> std::io::Result<()> {
+    let current_mode = serde_json::to_value(config.api_mode)
+        .ok()
+        .and_then(|value| value.as_str().map(str::to_string))
+        .unwrap_or_else(|| "openai-chat".to_string());
+    let mut modes = config.api_profiles.keys().cloned().collect::<Vec<_>>();
+    if !modes.iter().any(|mode| mode == &current_mode) {
+        modes.push(current_mode.clone());
+    }
+
+    for mode in modes {
+        let account = api_key_account(&mode);
+        let secure = read_secret(&account)?;
+        let profile_secret = config
+            .api_profiles
+            .get(&mode)
+            .map(|profile| profile.api_key.clone())
+            .unwrap_or_default();
+        let legacy = if !profile_secret.is_empty() {
+            profile_secret
+        } else if mode == current_mode {
+            config.api_key.clone()
+        } else {
+            String::new()
+        };
+        let secret = match secure {
+            Some(secret) => secret,
+            None if !legacy.is_empty() => {
+                crate::secrets::set(&account, &legacy).map_err(std::io::Error::other)?;
+                legacy
+            }
+            None => String::new(),
+        };
+        if let Some(profile) = config.api_profiles.get_mut(&mode) {
+            profile.api_key = secret.clone();
+            profile.api_key_changed = false;
+        }
+        if mode == current_mode {
+            config.api_key = secret;
+        }
+    }
+
+    match read_secret("tts-api-key")? {
+        Some(secret) => config.tts_api_key = secret,
+        None if !config.tts_api_key.is_empty() => {
+            crate::secrets::set("tts-api-key", &config.tts_api_key)
+                .map_err(std::io::Error::other)?;
+        }
+        None => {}
+    }
+    Ok(())
 }
 
 fn path() -> Option<PathBuf> {
@@ -443,6 +645,9 @@ pub fn load() -> AppConfig {
     }
     if config.system_prompt == legacy_default_system_prompt() {
         config.system_prompt = default_system_prompt();
+    }
+    if migrate_legacy_secrets(&mut config).is_ok() {
+        let _ = save(&config);
     }
     config
 }
@@ -539,5 +744,21 @@ mod tests {
             config.system_prompt = default_system_prompt();
         }
         assert_eq!(config.system_prompt, custom);
+    }
+
+    #[test]
+    fn secure_keys_are_not_serialized_to_config_json() {
+        let mut config = AppConfig::default();
+        config.api_key = "api-secret".into();
+        config.tts_api_key = "tts-secret".into();
+        let profile = ApiProfile {
+            api_key: "profile-secret".into(),
+            ..Default::default()
+        };
+        config.api_profiles.insert("openai-chat".into(), profile);
+        let value = serde_json::to_value(config).unwrap();
+        assert!(value.get("apiKey").is_none());
+        assert!(value.get("ttsApiKey").is_none());
+        assert!(value["apiProfiles"]["openai-chat"].get("apiKey").is_none());
     }
 }

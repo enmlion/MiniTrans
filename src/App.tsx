@@ -11,9 +11,9 @@ import ReadAloudButton from './components/ReadAloudButton';
 import { Button } from './components/ui/button';
 import { Card, CardContent, CardHeader } from './components/ui/card';
 import { Separator } from './components/ui/separator';
-import { DEFAULT_CONFIG, LANGUAGE_OPTIONS, splitLegacyEndpoint, WINDOW_LABELS, type ApiMode, type ApiProfile, type DictionaryAiMode, type LoadingStyle, type MotionLevel, type PronunciationAccent, type PronunciationRate, type ReadingEngine, type ReadingFontFamily, type TextRevealStyle, type ViewName } from './types';
+import { DEFAULT_CONFIG, LANGUAGE_OPTIONS, splitLegacyEndpoint, WINDOW_LABELS, type ApiMode, type ApiProfile, type DictionaryAiMode, type LoadingStyle, type MotionLevel, type PronunciationAccent, type PronunciationRate, type ReadingEngine, type ReadingFontFamily, type TextRevealStyle, type TranslationConfig, type ViewName } from './types';
 
-type NativeConfig = { apiUrl?: string; apiMode: ApiMode; apiHost: string; apiPath: string; apiKey: string; youdaoAppKey: string; youdaoSecret: string; model: string; targetLanguage: string; enabled: boolean; apiProfiles: Partial<Record<ApiMode, ApiProfile>>; systemPrompt?: string; motionLevel?: MotionLevel; loadingStyle?: LoadingStyle; textRevealStyle?: TextRevealStyle; fontFamily?: ReadingFontFamily; fontSize?: 14 | 15 | 16 | 18 | 20; dictionaryAiMode?: DictionaryAiMode; customCacheDir?: string | null; readingEngine?: ReadingEngine; ttsBaseUrl?: string; ttsApiKey?: string; ttsModel?: string; ttsVoice?: string; ttsVoiceUs?: string; ttsVoiceUk?: string; ttsAccent?: PronunciationAccent; ttsRate?: PronunciationRate; ttsAutoPronounce?: boolean; ttsHoverPronounce?: boolean };
+type NativeConfig = { apiUrl?: string; apiMode: ApiMode; apiHost: string; apiPath: string; apiKey?: string; apiKeyConfigured?: boolean; apiKeyChanged?: boolean; youdaoAppKey: string; youdaoSecret: string; model: string; targetLanguage: string; enabled: boolean; apiProfiles: Partial<Record<ApiMode, ApiProfile>>; systemPrompt?: string; motionLevel?: MotionLevel; loadingStyle?: LoadingStyle; textRevealStyle?: TextRevealStyle; fontFamily?: ReadingFontFamily; fontSize?: 14 | 15 | 16 | 18 | 20; dictionaryAiMode?: DictionaryAiMode; customCacheDir?: string | null; readingEngine?: ReadingEngine; ttsBaseUrl?: string; ttsApiKey?: string; ttsApiKeyConfigured?: boolean; ttsApiKeyChanged?: boolean; ttsModel?: string; ttsVoice?: string; ttsVoiceUs?: string; ttsVoiceUk?: string; ttsAccent?: PronunciationAccent; ttsRate?: PronunciationRate; ttsAutoPronounce?: boolean; ttsHoverPronounce?: boolean };
 type CacheStorageInfo = { root: string; dictionaryDir: string; ttsDir: string; source: 'custom' | 'portable' | 'system-fallback' };
 type TranslationResponse = { text: string; cached: boolean };
 
@@ -230,7 +230,7 @@ function App() {
       void invoke<NativeConfig>('get_config').then((value) => {
         if (disposed) return;
         const address = value.apiHost ? { apiHost: value.apiHost, apiPath: value.apiPath } : splitLegacyEndpoint(value.apiUrl ?? '');
-        const loadedConfig = { ...DEFAULT_CONFIG, ...address, apiMode: value.apiMode, apiKey: value.apiKey, youdaoAppKey: value.youdaoAppKey, youdaoSecret: value.youdaoSecret, model: value.model, targetLanguage: value.targetLanguage, showSelectionToolbar: value.enabled, apiProfiles: value.apiProfiles ?? {}, systemPrompt: value.systemPrompt || DEFAULT_CONFIG.systemPrompt, motionLevel: value.motionLevel ?? 'medium', loadingStyle: value.loadingStyle ?? 'decode', textRevealStyle: value.textRevealStyle ?? 'blur', fontFamily: value.fontFamily ?? 'harmony', fontSize: value.fontSize ?? 16, dictionaryAiMode: value.dictionaryAiMode ?? 'auto', customCacheDir: value.customCacheDir ?? null, readingEngine: value.readingEngine ?? 'system', ttsBaseUrl: value.ttsBaseUrl ?? DEFAULT_CONFIG.ttsBaseUrl, ttsApiKey: value.ttsApiKey ?? '', ttsModel: value.ttsModel ?? 'tts-1', ttsVoiceUs: value.ttsVoiceUs ?? (value.ttsVoice && value.ttsVoice !== 'alloy' ? value.ttsVoice : DEFAULT_CONFIG.ttsVoiceUs), ttsVoiceUk: value.ttsVoiceUk ?? '', ttsAccent: value.ttsAccent ?? 'us', ttsRate: value.ttsRate ?? 1, ttsAutoPronounce: value.ttsAutoPronounce ?? false, ttsHoverPronounce: value.ttsHoverPronounce ?? false };
+        const loadedConfig = { ...DEFAULT_CONFIG, ...address, apiMode: value.apiMode, apiKey: value.apiKey ?? '', apiKeyConfigured: value.apiKeyConfigured ?? false, apiKeyChanged: false, youdaoAppKey: value.youdaoAppKey, youdaoSecret: value.youdaoSecret, model: value.model, targetLanguage: value.targetLanguage, showSelectionToolbar: value.enabled, apiProfiles: value.apiProfiles ?? {}, systemPrompt: value.systemPrompt || DEFAULT_CONFIG.systemPrompt, motionLevel: value.motionLevel ?? 'medium', loadingStyle: value.loadingStyle ?? 'decode', textRevealStyle: value.textRevealStyle ?? 'blur', fontFamily: value.fontFamily ?? 'harmony', fontSize: value.fontSize ?? 16, dictionaryAiMode: value.dictionaryAiMode ?? 'auto', customCacheDir: value.customCacheDir ?? null, readingEngine: value.readingEngine ?? 'system', ttsBaseUrl: value.ttsBaseUrl ?? DEFAULT_CONFIG.ttsBaseUrl, ttsApiKey: value.ttsApiKey ?? '', ttsApiKeyConfigured: value.ttsApiKeyConfigured ?? false, ttsApiKeyChanged: false, ttsModel: value.ttsModel ?? 'tts-1', ttsVoiceUs: value.ttsVoiceUs ?? (value.ttsVoice && value.ttsVoice !== 'alloy' ? value.ttsVoice : DEFAULT_CONFIG.ttsVoiceUs), ttsVoiceUk: value.ttsVoiceUk ?? '', ttsAccent: value.ttsAccent ?? 'us', ttsRate: value.ttsRate ?? 1, ttsAutoPronounce: value.ttsAutoPronounce ?? false, ttsHoverPronounce: value.ttsHoverPronounce ?? false };
         setConfig(loadedConfig);
         setSavedConfig(loadedConfig);
         setActiveMotion(value.motionLevel ?? 'medium');
@@ -245,7 +245,7 @@ function App() {
         if (disposed || manualTargetLanguage.current) return;
         const targetLanguage = value.targetLanguage || DEFAULT_CONFIG.targetLanguage;
         selectedTargetLanguage.current = targetLanguage;
-        setConfig((current) => ({ ...current, targetLanguage, apiMode: value.apiMode, model: value.model, readingEngine: value.readingEngine ?? 'system', ttsBaseUrl: value.ttsBaseUrl ?? DEFAULT_CONFIG.ttsBaseUrl, ttsApiKey: value.ttsApiKey ?? '', ttsModel: value.ttsModel ?? 'tts-1', ttsVoiceUs: value.ttsVoiceUs ?? (value.ttsVoice && value.ttsVoice !== 'alloy' ? value.ttsVoice : DEFAULT_CONFIG.ttsVoiceUs), ttsVoiceUk: value.ttsVoiceUk ?? '', ttsAccent: value.ttsAccent ?? 'us', ttsRate: value.ttsRate ?? 1, ttsAutoPronounce: value.ttsAutoPronounce ?? false, ttsHoverPronounce: value.ttsHoverPronounce ?? false }));
+        setConfig((current) => ({ ...current, targetLanguage, apiMode: value.apiMode, model: value.model, readingEngine: value.readingEngine ?? 'system', ttsBaseUrl: value.ttsBaseUrl ?? DEFAULT_CONFIG.ttsBaseUrl, ttsApiKey: '', ttsApiKeyConfigured: value.ttsApiKeyConfigured ?? false, ttsApiKeyChanged: false, ttsModel: value.ttsModel ?? 'tts-1', ttsVoiceUs: value.ttsVoiceUs ?? (value.ttsVoice && value.ttsVoice !== 'alloy' ? value.ttsVoice : DEFAULT_CONFIG.ttsVoiceUs), ttsVoiceUk: value.ttsVoiceUk ?? '', ttsAccent: value.ttsAccent ?? 'us', ttsRate: value.ttsRate ?? 1, ttsAutoPronounce: value.ttsAutoPronounce ?? false, ttsHoverPronounce: value.ttsHoverPronounce ?? false }));
       }).catch(() => {});
     }
     const unlistenSelection = listen<{ text: string; new_session?: boolean }>('minitrans://selection', ({ payload }) => {
@@ -322,10 +322,23 @@ function App() {
   async function saveConfig() {
     setNotice('');
     setSaved(false);
-    const nativeConfig: NativeConfig = { apiMode: config.apiMode, apiHost: config.apiHost.trim(), apiPath: config.apiPath.trim(), apiKey: config.apiKey.trim(), youdaoAppKey: config.youdaoAppKey.trim(), youdaoSecret: config.youdaoSecret.trim(), model: config.model.trim(), targetLanguage: config.targetLanguage, enabled: config.showSelectionToolbar, apiProfiles: config.apiProfiles, systemPrompt: config.systemPrompt, motionLevel: config.motionLevel, loadingStyle: config.loadingStyle, textRevealStyle: config.textRevealStyle, fontFamily: config.fontFamily, fontSize: config.fontSize, dictionaryAiMode: config.dictionaryAiMode, customCacheDir: config.customCacheDir, readingEngine: config.readingEngine, ttsBaseUrl: config.ttsBaseUrl.trim(), ttsApiKey: config.ttsApiKey.trim(), ttsModel: config.ttsModel.trim(), ttsVoice: config.ttsVoiceUs.trim(), ttsVoiceUs: config.ttsVoiceUs.trim(), ttsVoiceUk: config.ttsVoiceUk.trim(), ttsAccent: config.ttsAccent, ttsRate: config.ttsRate, ttsAutoPronounce: config.ttsAutoPronounce, ttsHoverPronounce: config.ttsHoverPronounce };
+    const nativeConfig: NativeConfig = { apiMode: config.apiMode, apiHost: config.apiHost.trim(), apiPath: config.apiPath.trim(), apiKey: config.apiKey.trim(), apiKeyChanged: config.apiKeyChanged, youdaoAppKey: config.youdaoAppKey.trim(), youdaoSecret: config.youdaoSecret.trim(), model: config.model.trim(), targetLanguage: config.targetLanguage, enabled: config.showSelectionToolbar, apiProfiles: config.apiProfiles, systemPrompt: config.systemPrompt, motionLevel: config.motionLevel, loadingStyle: config.loadingStyle, textRevealStyle: config.textRevealStyle, fontFamily: config.fontFamily, fontSize: config.fontSize, dictionaryAiMode: config.dictionaryAiMode, customCacheDir: config.customCacheDir, readingEngine: config.readingEngine, ttsBaseUrl: config.ttsBaseUrl.trim(), ttsApiKey: config.ttsApiKey.trim(), ttsApiKeyChanged: config.ttsApiKeyChanged, ttsModel: config.ttsModel.trim(), ttsVoice: config.ttsVoiceUs.trim(), ttsVoiceUs: config.ttsVoiceUs.trim(), ttsVoiceUk: config.ttsVoiceUk.trim(), ttsAccent: config.ttsAccent, ttsRate: config.ttsRate, ttsAutoPronounce: config.ttsAutoPronounce, ttsHoverPronounce: config.ttsHoverPronounce };
     try {
-      await invoke('save_config', { config: nativeConfig });
-       setSavedConfig(config);
+      await invoke('save_config', { config: nativeConfig, apiKeyChanged: config.apiKeyChanged, ttsApiKeyChanged: config.ttsApiKeyChanged });
+      const apiKeyConfigured = config.apiKeyChanged ? Boolean(config.apiKey.trim()) : config.apiKeyConfigured;
+      const ttsApiKeyConfigured = config.ttsApiKeyChanged ? Boolean(config.ttsApiKey.trim()) : config.ttsApiKeyConfigured;
+      const safeConfig = {
+        ...config,
+        apiKey: '',
+        apiKeyConfigured,
+        apiKeyChanged: false,
+        ttsApiKey: '',
+        ttsApiKeyConfigured,
+        ttsApiKeyChanged: false,
+        apiProfiles: Object.fromEntries(Object.entries(config.apiProfiles).map(([mode, profile]) => [mode, profile ? { ...profile, apiKey: '', apiKeyConfigured: profile.apiKeyChanged ? Boolean(profile.apiKey?.trim()) : profile.apiKeyConfigured, apiKeyChanged: false } : profile])) as TranslationConfig['apiProfiles'],
+      };
+      setConfig(safeConfig);
+      setSavedConfig(safeConfig);
       setSaved(true);
     } catch (error) { setNotice(`保存失败：${String(error)}`); }
   }

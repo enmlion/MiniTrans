@@ -6,7 +6,7 @@
 
 MiniTrans 是 Windows 桌面词典与翻译程序。前端使用 React 和 TypeScript，构建工具为 Vite。桌面窗口、系统集成和网络请求由 Tauri v2 与 Rust 实现。前后端通过 Tauri command 和事件通信。
 
-当前版本为 `1.4.0`，版本号在根目录 `package.json`、`src-tauri/Cargo.toml` 和 `src-tauri/tauri.conf.json` 中保持一致。大版本由用户决定，新增功能递增第二位，修复和维护递增第三位。
+当前版本为 `1.5.0`，版本号在根目录 `package.json`、`src-tauri/Cargo.toml` 和 `src-tauri/tauri.conf.json` 中保持一致。大版本由用户决定，新增功能递增第二位，修复和维护递增第三位。
 
 ```mermaid
 flowchart LR
@@ -194,9 +194,9 @@ TTS API 模式由 Rust 后端代理，不让前端直接向 TTS 服务发送 API
 
 `AppConfig` 在 Rust 和前端 `TranslationConfig` 中各有一份序列化契约。Rust 通过 `serde(rename_all = "camelCase")` 与前端字段名对齐。新字段应同步更新 Rust 结构、前端类型、默认配置、加载映射和保存 payload。
 
-Windows 配置文件路径为 `%LOCALAPPDATA%\MiniTrans\config.json`。配置以 JSON 保存，包括 API 地址、模型、用户偏好和 API Key 字段。密钥不会硬编码在源代码中。翻译和 TTS 网络请求由 Rust 发出，保存配置前会校验 endpoint 和选项。
+Windows 配置文件路径为 `%LOCALAPPDATA%\MiniTrans\config.json`。普通 API 地址、模型和用户偏好继续保存在 JSON。主翻译 API Key 按 API 模式分别存入 Windows 凭据管理器，TTS API Key 使用独立凭据项。`get_config` 只向前端返回密钥是否已配置，不返回密钥内容。API Key 字段在 JSON 序列化时被跳过，设置保存不会把密钥写回配置文件。
 
-配置文件是普通 JSON 序列化，应用没有增加密钥加密层。它保存在当前 Windows 用户的 LocalAppData 下。需要保护配置内容时，应按本机账户和文件系统权限管理该目录。
+启动时会迁移旧 `config.json` 中的主 API Key、各 API profile 的密钥和 TTS API Key。迁移先写入 Windows 凭据管理器，全部成功后再保存去除密钥字段的 JSON。密钥替换和清除使用同一凭据项。模型列表请求和 TTS 播放在 Rust 后端读取凭据；用户正在输入的新密钥只在本次设置保存或测试调用中由前端提交给后端。缓存导出仍只包含缓存表数据。
 
 其他数据位置由 Tauri path resolver 决定：
 

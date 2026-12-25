@@ -218,6 +218,9 @@ html[data-view="settings"] .system-prompt-card .system-prompt-header { display: 
 .secret-toggle { position: absolute; top: 50%; right: 5px; display: grid; width: 26px; height: 26px; place-items: center; padding: 0; border: 0; border-radius: 5px; background: transparent; color: #86868b; transform: translateY(-50%); }
 .secret-toggle:hover { background: #eceef2; color: #1d1d1f; }
 .secret-toggle:focus-visible { outline: 2px solid rgba(0,122,255,.55); outline-offset: 1px; }
+.secret-input-wrap.has-secret-clear .secret-input { padding-right: 72px; }
+.secret-clear { position: absolute; top: 50%; right: 34px; transform: translateY(-50%); border: 0; border-radius: 4px; background: transparent; padding: 3px 5px; color: #64748b; font-size: 11px; }
+.secret-clear:hover { background: #eceef2; color: #1d1d1f; }
 html[data-view="translator"] .lookup-card { display: flex !important; flex-direction: column !important; }
 html[data-view="translator"] .lookup-card .lookup-header { position: relative; justify-content: space-between !important; }
 html[data-view="translator"] .lookup-header .lookup-drag-handle { position: absolute; left: 50%; top: 50%; transform: translate(-50%,-50%); display: grid; place-items: center; width: 44px; height: 24px; border-radius: 999px; background: #f2f2f7; color: #86868b; font-size: 17px; line-height: 1; font-weight: 500; letter-spacing: -2px; cursor: move; user-select: none; }
