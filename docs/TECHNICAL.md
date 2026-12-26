@@ -6,7 +6,7 @@
 
 MiniTrans 是 Windows 桌面词典与翻译程序。前端使用 React 和 TypeScript，构建工具为 Vite。桌面窗口、系统集成和网络请求由 Tauri v2 与 Rust 实现。前后端通过 Tauri command 和事件通信。
 
-当前版本为 `1.8.0`，版本号在根目录 `package.json`、`src-tauri/Cargo.toml` 和 `src-tauri/tauri.conf.json` 中保持一致。第一位由用户决定，第二位在新增功能时由维护者递增，第三位在修复问题或其他维护调整时由维护者递增。
+当前版本为 `1.8.1`，版本号在根目录 `package.json`、`src-tauri/Cargo.toml` 和 `src-tauri/tauri.conf.json` 中保持一致。第一位由用户决定，第二位在新增功能时由维护者递增，第三位在修复问题或其他维护调整时由维护者递增。
 
 ```mermaid
 flowchart LR
