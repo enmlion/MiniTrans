@@ -16,7 +16,7 @@ pub fn install(app: &tauri::AppHandle) -> tauri::Result<()> {
     if TRAY_INSTALLED.load(Ordering::Acquire) {
         return Ok(());
     }
-    let icon = app_icon()?;
+    let icon = tray_icon()?;
     let toggle = MenuItem::with_id(app, "toggle", "启用/暂停划词", true, None::<&str>)?;
     let settings = MenuItem::with_id(app, "settings", "设置", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
@@ -68,6 +68,10 @@ pub fn install(app: &tauri::AppHandle) -> tauri::Result<()> {
 
 pub fn app_icon() -> tauri::Result<tauri::image::Image<'static>> {
     tauri::image::Image::from_bytes(include_bytes!("../icons/icon.ico"))
+}
+
+fn tray_icon() -> tauri::Result<tauri::image::Image<'static>> {
+    tauri::image::Image::from_bytes(include_bytes!("../icons/tray-icon.png"))
 }
 
 pub fn selection_enabled() -> bool {
