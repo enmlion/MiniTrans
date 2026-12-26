@@ -332,7 +332,7 @@ export default function SettingsView({ config, onCacheDirectoryChanged, onResetD
 
   return <main className={`settings-window mac-settings-window settings-layout ${sidebarExpanded ? '' : 'settings-sidebar-collapsed'}`}>
     <aside className="settings-sidebar" aria-label="设置分类">
-      <div className="settings-sidebar-brand"><span><Settings2 size={20} /></span><strong>MiniTrans 设置</strong><button type="button" className="sidebar-toggle-button" aria-label="收起侧边栏" title="收起侧边栏" onClick={toggleSidebar}><PanelLeftClose size={18} /></button></div>
+      <div className="settings-sidebar-brand"><span><Settings2 size={20} /></span><strong>MiniTrans</strong><button type="button" className="sidebar-toggle-button" aria-label="收起侧边栏" title="收起侧边栏" onClick={toggleSidebar}><PanelLeftClose size={18} /></button></div>
       <nav className="settings-nav" aria-label="设置页面">
         {CATEGORIES.map(({ id, label, icon: Icon }) => <button key={id} type="button" className={`settings-nav-item ${category === id ? 'active' : ''}`} aria-current={category === id ? 'page' : undefined} onClick={() => handleCategoryChange(id)}><Icon size={19} /><span>{label}</span></button>)}
       </nav>

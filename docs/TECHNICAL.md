@@ -6,7 +6,7 @@
 
 MiniTrans 是 Windows 桌面词典与翻译程序。前端使用 React 和 TypeScript，构建工具为 Vite。桌面窗口、系统集成和网络请求由 Tauri v2 与 Rust 实现。前后端通过 Tauri command 和事件通信。
 
-当前版本为 `1.5.1`，版本号在根目录 `package.json`、`src-tauri/Cargo.toml` 和 `src-tauri/tauri.conf.json` 中保持一致。大版本由用户决定，新增功能递增第二位，修复和维护递增第三位。
+当前版本为 `1.8.0`，版本号在根目录 `package.json`、`src-tauri/Cargo.toml` 和 `src-tauri/tauri.conf.json` 中保持一致。第一位由用户决定，第二位在新增功能时由维护者递增，第三位在修复问题或其他维护调整时由维护者递增。
 
 ```mermaid
 flowchart LR
@@ -64,6 +64,8 @@ Tauri 配置中有三个窗口 label。划词工具条和翻译窗在启动阶�
 `src-tauri/src/lib.rs::run` 负责注册单实例插件、读取配置、管理 Rust 状态并注册 command。setup 阶段创建窗口、应用图标和系统托盘，展示词典主窗口，然后在后台线程初始化 ECDICT 和 SQLite 连接。划词 hook 在另一个后台线程启动。
 
 托盘创建失败时会记录到启动日志，并让主窗口保留任务栏入口。托盘成功时，托盘菜单可启停划词、打开设置和退出应用。
+
+应用名称、窗口标题和托盘悬停提示统一使用 `MiniTrans`。Tauri bundle 配置使用 `src-tauri/icons/icon.ico`，Rust 托盘和动态创建窗口也从该文件加载图标。更新全局图标时，以新图像重新生成 `src-tauri/icons/` 资源，确保打包图标与运行时托盘图标一致。
 
 ### 窗口边界
 
@@ -254,11 +256,10 @@ Windows Release 示例：
 cd D:\MiniTrans
 npm run build
 cd src-tauri
-$env:CARGO_TARGET_DIR = 'C:\MiniTransCargoTarget'
 cargo build --release --locked
 ```
 
-将 `C:\MiniTransCargoTarget\release\minitrans.exe` 复制到项目的 `src-tauri\target\release\minitrans.exe` 可更新工作区部署 exe。发布安装包需要安装并使用 Tauri CLI，以及相应 NSIS 或 WiX 工具。当前 `package.json` 没有定义 Tauri CLI script。
+Rust 构建使用项目默认输出目录 `D:\MiniTrans\src-tauri\target`，不需要额外设置 `CARGO_TARGET_DIR`。exe 位于 `src-tauri\target\release\minitrans.exe`。发布安装包需要使用 Tauri CLI，以及相应 NSIS 或 WiX 工具。若构建临时文件需要指定 `TEMP` 或 `TMP`，应在单条命令中将其指向 D 盘。
 
 ### 测试
 

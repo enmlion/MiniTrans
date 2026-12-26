@@ -59,7 +59,7 @@ pub fn install(app: &tauri::AppHandle) -> tauri::Result<()> {
         })
         .build(app)?;
     tray.set_visible(true)?;
-    tray.set_tooltip(Some("MiniTrans — 划词翻译"))?;
+    tray.set_tooltip(Some("MiniTrans"))?;
     TRAY_VISIBLE.store(true, Ordering::Release);
     crate::startup_log(&format!("system tray created and visible: {:?}", tray.id()));
     TRAY_INSTALLED.store(true, Ordering::Release);

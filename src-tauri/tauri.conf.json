@@ -11,7 +11,7 @@
       {
         "label": "translator",
         "create": false,
-        "title": "MiniTrans 翻译",
+        "title": "MiniTrans",
         "width": 384,
         "height": 180,
         "visible": false,
@@ -25,7 +25,7 @@
       {
         "label": "toolbar",
         "create": false,
-        "title": "MiniTrans 工具条",
+        "title": "MiniTrans",
         "url": "index.html",
         "width": 214,
         "height": 72,
@@ -42,7 +42,7 @@
       {
         "label": "settings",
         "create": false,
-        "title": "MiniTrans 设置",
+        "title": "MiniTrans",
         "url": "index.html",
         "width": 800,
         "height": 600,
