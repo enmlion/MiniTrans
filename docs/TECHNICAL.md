@@ -24,6 +24,7 @@ flowchart LR
 
 | 路径 | 职责 |
 | --- | --- |
+| `index.html` → `src/main.tsx` | Vite 页面入口，挂载 React 并载入全局样式 |
 | `src/App.tsx` | 根据 Tauri 窗口 label 选择工具条、翻译弹窗或词典设置界面，维护应用配置和划词翻译状态 |
 | `src/components/DictionaryTranslation.tsx` | 词典查询、单词与短语结果、中文和英文句子翻译、纠错以及句子快捷工具 |
 | `src/components/ReadAloudButton.tsx` | 系统语音与 TTS API 的统一朗读入口、停止、错误提示和悬停触发 |
@@ -32,8 +33,11 @@ flowchart LR
 | `src/views/ToolbarView.tsx` | 划词后显示的轻量操作条，提供翻译、复制、展开到词典窗口 |
 | `src/styles.css` | 三类窗口的基础样式、布局、滚动、动画与窗口特定样式 |
 | `src/types.ts` | 前端共享配置类型、默认值、API 预设、窗口 label |
+| `src-tauri/src/main.rs` | Rust 可执行程序入口，初始化启动日志并调用 `minitrans_lib::run` |
 | `src-tauri/src/lib.rs` | Tauri command 注册、应用启动、窗口操作、翻译、词典工具和 TTS 命令 |
 | `src-tauri/src/config.rs` | Rust 配置结构、默认值、验证、迁移和本机 JSON 保存 |
+| `src-tauri/src/secrets.rs` | 通过 Windows 凭据管理器读取、保存和删除密钥 |
+| `src-tauri/src/cache_storage.rs` | 解析缓存目录优先级，验证目录并迁移缓存文件 |
 | `src-tauri/src/translator.rs` | API 请求构造、认证、SSE 解码、服务错误处理和 Youdao 翻译适配 |
 | `src-tauri/src/dictionary.rs` | ECDICT SQLite 读写、导入校验、状态维护以及持久缓存表 |
 | `src-tauri/src/selection.rs` | Windows 鼠标钩子、选区读取、UI Automation 与剪贴板兜底 |
@@ -53,7 +57,7 @@ Tauri 配置中有三个窗口 label。划词工具条和翻译窗在启动阶�
 | `translator` | 划词翻译弹窗 | 默认隐藏，收到选区后显示译文并按结果高度调整窗口 |
 | `toolbar` | 划词操作工具条 | 默认隐藏、透明、置顶且不可抢焦点，贴近所选文本显示 |
 
-`translator` 和 `toolbar` 在应用启动时创建并隐藏常驻，保证划词操作不需要等待 WebView 启动。`settings` 不在启动阶段创建，首次从单实例回调、托盘或命令打开时由 `get_or_create_settings_window` 创建。设置窗正常关闭时销毁，`Destroyed` 事件重置首次居中状态，之后可重新创建。创建过程使用互斥锁并在锁内二次查询，避免托盘与单实例回调并发创建重复窗口。窗口销毁会卸载 React 树并清理其监听器。
+`translator` 和 `toolbar` 在应用启动时创建并隐藏常驻，保证划词操作不需要等待 WebView 启动。`settings` 主窗口在启动时由 `setup` 调用 `present_dictionary_window` 首次打开，实际创建由 `get_or_create_settings_window` 完成。设置窗正常关闭时销毁，`Destroyed` 事件重置首次居中状态。之后从单实例回调、托盘或命令再次打开时，仍通过同一个函数按需创建。创建过程使用互斥锁并在锁内二次查询，避免托盘与单实例回调并发创建重复窗口。窗口销毁会卸载 React 树并清理其监听器。
 
 所有窗口隐藏时 CSS 动画通过 `visibilitychange` 暂停播放。后台缓存预生成任务由 Rust `CacheGenerationManager` 持有，不依赖设置窗或 React 组件存活。设置窗重新创建后查询任务状态并恢复进度展示。缓存页统计按进入页面和任务完成事件刷新，不使用持续轮询。
 
@@ -65,7 +69,7 @@ Tauri 配置中有三个窗口 label。划词工具条和翻译窗在启动阶�
 
 托盘创建失败时会记录到启动日志，并让主窗口保留任务栏入口。托盘成功时，托盘菜单可启停划词、打开设置和退出应用。
 
-应用名称、窗口标题和托盘悬停提示统一使用 `MiniTrans`。Tauri bundle 配置使用 `src-tauri/icons/icon.ico`，Rust 托盘和动态创建窗口也从该文件加载图标。更新全局图标时，以新图像重新生成 `src-tauri/icons/` 资源，确保打包图标与运行时托盘图标一致。
+应用名称、窗口标题和托盘悬停提示统一使用 `MiniTrans`。Tauri 安装包和 Rust 创建的窗口使用 `src-tauri/icons/icon.ico`。系统托盘使用 `src-tauri/icons/tray-icon.png`。
 
 ### 窗口边界
 
@@ -101,8 +105,9 @@ Tauri 配置中有三个窗口 label。划词工具条和翻译窗在启动阶�
 | 分类 | Command |
 | --- | --- |
 | 配置与外观 | `get_config`、`get_reading_engine`、`save_config`、`set_motion_level`、`set_loading_style`、`set_text_reveal_style`、`set_reading_typography` |
-| 词典与下载 | `dictionary_status`、`import_dictionary_db`、`download_import_dictionary`、`cancel_dictionary_download`、`dictionary_lookup_local`、`dictionary_lookup`、`dictionary_explain`、`cancel_dictionary_explanation` |
-| 缓存管理 | `cache_management_stats`、`export_word_cache`、`import_word_cache`、`clear_word_cache`、`preview_word_list`、`preview_gk_word_list`、`start_cache_generation`、`cache_generation_status`、`cache_generation_control` |
+| 词典与下载 | `dictionary_status`、`import_dictionary_db`、`download_import_dictionary`、`cancel_dictionary_download`、`dictionary_lookup_local`、`dictionary_random_words`、`dictionary_lookup`、`dictionary_explain`、`cancel_dictionary_explanation` |
+| 缓存存储位置 | `cache_storage_info`、`set_cache_directory`、`open_cache_directory` |
+| 缓存管理 | `cache_management_stats`、`export_word_cache`、`import_word_cache`、`clear_word_cache`、`preview_word_list`、`preview_ecdict_word_list`、`start_cache_generation`、`cache_generation_status`、`cache_generation_control` |
 | 句子功能 | `translate_dictionary_text`、`cancel_dictionary_text_translation`、`check_english_expression`、`cancel_english_expression_check`、`run_sentence_tool`、`cancel_sentence_tool` |
 | TTS | `synthesize_speech` |
 | 划词与窗口 | `get_toolbar_selection`、`show_dictionary_with_selection`、`take_dictionary_selection`、`show_main_window`、`show_translation_window`、`hide_main_window`、`minimize_window`、`show_settings_window`、`hide_window`、`set_translation_pinned`、`resize_translation_window` |
@@ -121,8 +126,6 @@ worker 先判断拖选位移是否达到 6px，或两次点击是否符合系统
 3. UI Automation 不支持或没有选区时，才尝试模拟 `Ctrl+C`。
 4. Ctrl+C 兜底先以短重试打开剪贴板，再枚举格式。图片格式优先只备份 PNG，其次 DIBV5、DIB、Bitmap，避免重复复制多个大型等价图像表示；单个全局内存格式最多复制 64 MiB，总量最多 256 MiB。不可读或超限格式会记诊断并继续抓词，备份不完整时跳过恢复，避免用不完整快照清空原有内容。目标进程黑名单会跳过模拟键盘输入，覆盖 Windows Terminal、cmd、PowerShell 和系统截图工具。
 5. 记录 Ctrl+C 前的剪贴板序列号，最多等待 250ms 轮询变化，再读取文本并核对序列号。读取格式时使用明确的 Win32 常量：`CF_UNICODETEXT` 为 13，仅此格式按有界的 UTF-16 code unit 序列解码；只有该格式不可用时才尝试 `CF_TEXT`（1），并通过 `MultiByteToWideChar(CP_ACP, ...)` 按当前 Windows ANSI 代码页转换，绝不把单字节数据当作 UTF-16。长度分别按字节和 `u16` code unit 计算，并以 NUL 终止符截断。抓词成功后，RAII guard 将剪贴板恢复交给后台线程重试，避免等待恢复期间拖慢工具条弹出；恢复前再次校验剪贴板序列号与所有者，避免覆盖用户后续复制操作。剪贴板读取失败、序列号未变和文本为空都会记入启动诊断日志。
-
-批量缓存预生成可从 ECDICT 只读加载内置词表。高考、四级和六级按 `tag` 子串分别匹配 `gk`、`cet4`、`cet6`。日常常用词优先检查 `frq` 字段并按升序筛选 `frq > 0` 的前 2500 个词，数据库没有 `frq` 时回退到 `oxford = 1`。结果只保留字母、连字符和撇号构成的英文词条，再进入现有缓存预览和生成队列。
 
 选中文本保存在 Rust pending selection 状态中。worker 通知 `toolbar` 窗口刷新并显示工具条。工具条的「翻译」调用 `show_translation_window`，Rust 隐藏工具条、显示翻译弹窗并发出 `minitrans://selection`。工具条的「展开」调用 `show_dictionary_with_selection`，Rust 将文本交给词典主窗口处理。
 
@@ -187,7 +190,9 @@ TTS 音频缓存是独立的 MP3 文件，放在实际缓存位置的 `tts/`。�
 
 导出 JSON envelope 包含 `version`、`exported_at`、`type` 和 `items`。每个 item 只包含 `cache_key`、`query`、`response` 和 `created_at`。导入在 JSON 类型、版本、字段和尺寸校验后使用单一 SQLite 事务，以 `cache_key` 合并。内容一致的记录跳过，内容不同但导入时间较新的记录覆盖，其余记录跳过。导入文件不会应用到配置或 TTS 缓存。
 
-批量预生成可从 UTF-8 `.txt` 词表或 ECDICT `tag LIKE '%gk%'` 获取词条。前端展示预览和缓存命中数，Rust worker 以 1 至 5 个并发任务生成通用词典讲解。批量与单次查询使用同一缓存键，已有记录自动跳过。暂停或停止后重新载入相同词表即可续跑未缓存词。请求遇到 429 或超时/连接错误最多重试两次，并逐项报告失败。当前任务进度存于内存，应用退出后不持久化任务队列。
+批量预生成支持 UTF-8 `.txt` 词表和 ECDICT 的日常常用词、高考、四级、六级预设。高考、四级和六级分别匹配 `tag` 中的 `gk`、`cet4`、`cet6`。日常常用词按 `frq` 升序选取前 2500 个 `frq > 0` 的词条，词库缺少 `frq` 字段时按 `oxford = 1` 筛选。内置词表只保留由英文字母、连字符和撇号组成的词条。
+
+前端展示预览和缓存命中数，Rust worker 以 1 至 5 个并发任务生成通用词典讲解。批量与单次查询使用同一缓存键，已有记录自动跳过。暂停或停止后重新载入相同词表即可续跑未缓存词。请求遇到 429 或超时/连接错误最多重试两次，并逐项报告失败。当前任务进度存于内存，应用退出后不持久化任务队列。
 
 ## 朗读与 TTS
 
@@ -210,14 +215,15 @@ Windows 配置文件路径为 `%LOCALAPPDATA%\MiniTrans\config.json`。普通 AP
 
 启动时会迁移旧 `config.json` 中的主 API Key、各 API profile 的密钥和 TTS API Key。迁移先写入 Windows 凭据管理器，全部成功后再保存去除密钥字段的 JSON。密钥替换和清除使用同一凭据项。模型列表请求和 TTS 播放在 Rust 后端读取凭据；用户正在输入的新密钥只在本次设置保存或测试调用中由前端提交给后端。缓存导出仍只包含缓存表数据。
 
-其他数据位置由 Tauri path resolver 决定：
+其他本机数据路径如下。缓存按自定义目录、exe 同级 `cache/`、系统目录的顺序选择可写位置。
 
-| 数据 | 路径 |
-| --- | --- |
-| ECDICT 和 SQLite 缓存 | `app_local_data_dir()/dictionary/ecdict.db` 与 `app_local_data_dir()/dictionary/minitrans-cache.sqlite` |
-| TTS MP3 缓存 | `app_cache_dir()/tts/` |
-| 启动诊断日志 | `%LOCALAPPDATA%\MiniTrans\startup.log` |
-| WebView2 用户数据 | 启动时选出的可写 WebView2 数据目录 |
+| 数据 | 自定义目录或便携缓存根目录下的路径 | 系统兜底或独立路径 |
+| --- | --- | --- |
+| ECDICT 本地词库 | `dictionary/ecdict.db` | `app_local_data_dir()/dictionary/ecdict.db` |
+| SQLite AI 缓存 | `dictionary/minitrans-cache.sqlite` | `app_local_data_dir()/dictionary/minitrans-cache.sqlite` |
+| TTS MP3 缓存 | `tts/` | `app_cache_dir()/tts/` |
+| 启动诊断日志 | — | `%LOCALAPPDATA%\MiniTrans\startup.log` |
+| WebView2 用户数据 | — | 启动时选出的可写 WebView2 数据目录 |
 
 WebView2 路径会尝试应用本地数据、系统临时目录和 exe 同级目录等候选位置。启动日志记录阶段、窗口创建、hook 和托盘初始化结果，不应写入 API Key。
 
@@ -282,6 +288,6 @@ Rust 单元测试位于各模块的 `#[cfg(test)]` 部分。可在 `src-tauri` �
 - provider HTTP/SSE 适配：`src-tauri/src/translator.rs::translate_to_inner`
 - 划词 hook 和工作线程：`src-tauri/src/selection.rs::mouse_hook`、`selection_worker`
 - ECDICT 与 SQLite 缓存：`src-tauri/src/dictionary.rs::DictionaryState`
-- 主窗口翻译弹窗请求：`src/App.tsx::translate`
+- 划词翻译弹窗请求由 `src/App.tsx::translate` 发起
 - 词典查询、路由和句子工具：`src/components/DictionaryTranslation.tsx::search`
 - 朗读控制器：`src/components/ReadAloudButton.tsx`
